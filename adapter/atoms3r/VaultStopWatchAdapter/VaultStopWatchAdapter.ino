@@ -23,7 +23,7 @@
 #include "bridge_logic.h"
 
 // Optional local test config (gitignored). Copy test_config.example.h to
-// test_config.h to enable typing a test password on a short button press,
+// test_config.h to enable typing a test password on a double click,
 // so the AtomS3R can be tested alone without a BLE peer.
 #if __has_include("test_config.h")
 #include "test_config.h"
@@ -304,14 +304,23 @@ void loop() {
     }
   }
 
-  // Short press: type the test password (standalone USB HID test).
+  // Double click: type the test password (standalone USB HID test).
+  // A single short press does nothing; long press opens pairing.
   static uint32_t press_start_ms = 0;
+  static uint32_t last_click_ms = 0;
+  constexpr uint32_t kDoubleClickMs = 400;
   if (M5.BtnA.wasPressed()) {
     press_start_ms = millis();
   }
   if (M5.BtnA.wasReleased() && press_start_ms != 0 &&
       millis() - press_start_ms < kLongPressMs) {
-    type_test_password();
+    const uint32_t now = millis();
+    if (last_click_ms != 0 && now - last_click_ms <= kDoubleClickMs) {
+      last_click_ms = 0;
+      type_test_password();
+    } else {
+      last_click_ms = now;
+    }
   }
   if (!M5.BtnA.isPressed()) {
     press_start_ms = 0;

@@ -6,7 +6,7 @@
 // feature disabled.
 #pragma once
 
-// Password typed over USB HID on a short button press (AtomS3R alone,
+// Password typed over USB HID on a double click (AtomS3R alone,
 // no BLE peer needed). US keyboard layout is assumed for symbols.
 #define VSW_TEST_PASSWORD "test-password"
 
