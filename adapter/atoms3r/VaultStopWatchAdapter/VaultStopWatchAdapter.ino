@@ -58,31 +58,46 @@ bool g_need_rescan = false;  // set on disconnect, handled in loop()
 
 void set_state(vsw::AdapterState state) {
   g_state = state;
-  const char* label = "";
-  uint32_t color = TFT_DARKGREY;
+  const char* status = "";
+  uint32_t status_color = TFT_WHITE;
   switch (state) {
     case vsw::AdapterState::kIdle:
-      label = "Idle\n(long press:\npairing)";
-      color = TFT_DARKGREY;
+      status = "Not\nConnected";
+      status_color = TFT_LIGHTGREY;
       break;
     case vsw::AdapterState::kPairing:
-      label = "Pairing...";
-      color = TFT_BLUE;
+      status = "Pairing...";
+      status_color = TFT_SKYBLUE;
       break;
     case vsw::AdapterState::kConnecting:
-      label = "Connecting";
-      color = TFT_ORANGE;
+      status = "Connecting";
+      status_color = TFT_ORANGE;
       break;
     case vsw::AdapterState::kConnected:
-      label = "Connected";
-      color = TFT_GREEN;
+      status = "Connected";
+      status_color = TFT_GREEN;
       break;
   }
-  M5.Display.fillScreen(color);
-  M5.Display.setTextColor(TFT_WHITE, color);
+  const int w = M5.Display.width();
+  const int h = M5.Display.height();
+  M5.Display.fillScreen(TFT_BLACK);
   M5.Display.setTextDatum(middle_center);
-  M5.Display.drawString(label, M5.Display.width() / 2,
-                        M5.Display.height() / 2);
+
+  // Title
+  M5.Display.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  M5.Display.setTextSize(1);
+  M5.Display.drawString("BLE KB", w / 2, 16);
+
+  // Status
+  M5.Display.setTextColor(status_color, TFT_BLACK);
+  M5.Display.setTextSize(2);
+  M5.Display.drawString(status, w / 2, h / 2 - 4);
+
+  // Hint
+  M5.Display.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  M5.Display.setTextSize(1);
+  M5.Display.drawString("long press to pair", w / 2, h - 16);
+
   Serial.printf("[adapter] state=%d\n", static_cast<int>(state));
 }
 
