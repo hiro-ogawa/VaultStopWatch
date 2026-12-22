@@ -19,7 +19,7 @@ StopWatch（BLE HID キーボード）→ アダプタ → PC（USB HID）のブ
 
 1. Arduino IDE に M5Stack ボードパッケージを入れ、ライブラリマネージャで `M5Unified` と `NimBLE-Arduino` をインストールする。
 2. `adapter/atoms3r/VaultStopWatchAdapter/VaultStopWatchAdapter.ino` を開く。
-3. ボードは `M5AtomS3R` を選択し、USB Mode は `USB-OTG (TinyUSB)`、USB CDC On Boot は試作中は `Enabled`（Serial ログ確認用。最終形では Disabled）に する。
+3. ボードは `M5AtomS3R` を選択し、USB Mode は `USB-OTG (TinyUSB)`、USB CDC On Boot は試作中は `Enabled`（Serial ログ確認用。最終形では Disabled）にする。
 4. AtomS3R を USB-C で接続して書き込む。
 
 書き込みで詰まる場合は、リセットボタンを約 2 秒押して内部 LED が緑に点灯したら離し、ダウンロードモードに入れてから書き込む。
