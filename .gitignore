@@ -13,3 +13,6 @@ vault*.json
 # editor / OS
 .DS_Store
 .vscode/
+
+# local test config (contains test password)
+**/test_config.h

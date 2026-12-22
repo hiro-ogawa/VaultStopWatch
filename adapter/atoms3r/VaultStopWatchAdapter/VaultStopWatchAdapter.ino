@@ -22,6 +22,19 @@
 
 #include "bridge_logic.h"
 
+// Optional local test config (gitignored). Copy test_config.example.h to
+// test_config.h to enable typing a test password on a short button press,
+// so the AtomS3R can be tested alone without a BLE peer.
+#if __has_include("test_config.h")
+#include "test_config.h"
+#endif
+#ifndef VSW_TEST_PASSWORD
+#define VSW_TEST_PASSWORD ""
+#endif
+#ifndef VSW_TEST_SEND_ENTER
+#define VSW_TEST_SEND_ENTER 0
+#endif
+
 namespace {
 
 constexpr uint32_t kPairingWindowMs = 30 * 1000;
@@ -204,6 +217,22 @@ bool connect_target() {
   return true;
 }
 
+void type_test_password() {
+  const char* password = VSW_TEST_PASSWORD;
+  if (password[0] == '\0') {
+    Serial.println("[adapter] test password not configured");
+    return;
+  }
+  Serial.println("[adapter] typing test password");
+  for (const char* p = password; *p != '\0'; ++p) {
+    g_keyboard.write(static_cast<uint8_t>(*p));
+    delay(10);
+  }
+#if VSW_TEST_SEND_ENTER
+  g_keyboard.write('\n');
+#endif
+}
+
 void erase_bond() {
   Serial.println("[adapter] erasing bond");
   if (g_client != nullptr && g_client->isConnected()) {
@@ -245,6 +274,19 @@ void setup() {
 
 void loop() {
   M5.update();
+
+  // Short press: type the test password (standalone USB HID test).
+  static uint32_t press_start_ms = 0;
+  if (M5.BtnA.wasPressed()) {
+    press_start_ms = millis();
+  }
+  if (M5.BtnA.wasReleased() && press_start_ms != 0 &&
+      millis() - press_start_ms < kLongPressMs) {
+    type_test_password();
+  }
+  if (!M5.BtnA.isPressed()) {
+    press_start_ms = 0;
+  }
 
   if (M5.BtnA.pressedFor(kVeryLongPressMs)) {
     erase_bond();

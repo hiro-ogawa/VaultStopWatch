@@ -37,3 +37,10 @@ Raytac MDBT50Q-CX-40（nRF52840 / Zephyr）。先行事例
 [hirosatosou/roba-ble-hid-bridge](https://github.com/hirosatosou/roba-ble-hid-bridge)
 を参照。罠として settings パーティションと Open Bootloader の重なり
 （`bt_enable()` デッドロック）、REGOUT0=3.0V に注意。
+
+## AtomS3R 単体テスト（BLE 相手なし）
+
+`test_config.example.h` を同じフォルダに `test_config.h` としてコピーし、
+`VSW_TEST_PASSWORD` にテスト用パスワードを設定すると、ボタン短押しで
+USB HID 経由でその文字列を入力できる。`test_config.h` は gitignore 済みで、
+無くてもビルドは通る（テスト入力が無効になるだけ）。
