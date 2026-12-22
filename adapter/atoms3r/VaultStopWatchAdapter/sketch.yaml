@@ -1,11 +1,14 @@
 # Arduino CLI / Arduino IDE sketch profile
 # Usage: arduino-cli compile --profile atoms3r
+# Board is M5AtomS3R. USBMode=default means USB-OTG (TinyUSB) on M5Stack
+# boards; CDCOnBoot=cdc keeps Serial logs visible during prototyping.
 profiles:
   atoms3r:
-    fqbn: m5stack:esp32:m5stack_atoms3:USBMode=otg,CDCOnBoot=cdc
+    fqbn: m5stack:esp32:m5stack_atoms3r:USBMode=default,CDCOnBoot=cdc
     platforms:
-      - platform: m5stack:esp32
+      - platform: m5stack:esp32 (3.3.10)
+        platform_index_url: https://static-cdn.m5stack.com/resource/arduino/package_m5stack_index.json
     libraries:
-      - M5Unified
-      - NimBLE-Arduino
+      - M5Unified (0.3.1)
+      - NimBLE-Arduino (2.6.1)
 default_profile: atoms3r

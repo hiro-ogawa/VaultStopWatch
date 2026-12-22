@@ -54,6 +54,7 @@ NimBLEAddress g_target_addr;
 bool g_have_target = false;
 uint32_t g_pairing_deadline_ms = 0;
 NimBLEClient* g_client = nullptr;
+bool g_need_rescan = false;  // set on disconnect, handled in loop()
 
 void set_state(vsw::AdapterState state) {
   g_state = state;
@@ -139,6 +140,9 @@ class ClientCallbacks : public NimBLEClientCallbacks {
     g_keyboard.sendReport(&empty);
     set_state(g_bonded_addr.isEmpty() ? vsw::AdapterState::kIdle
                                       : vsw::AdapterState::kConnecting);
+    // Restart scanning for the bonded peer from loop(), not from this
+    // callback, so erase_bond() can still cancel the rescan.
+    g_need_rescan = !g_bonded_addr.isEmpty();
   }
 
   void onAuthenticationComplete(NimBLEConnInfo& info) override {
@@ -239,6 +243,7 @@ void erase_bond() {
     g_client->disconnect();
   }
   NimBLEDevice::deleteAllBonds();
+  g_need_rescan = false;
   g_bonded_addr = "";
   g_prefs.remove("bonded");
   set_state(vsw::AdapterState::kIdle);
@@ -274,6 +279,15 @@ void setup() {
 
 void loop() {
   M5.update();
+
+  if (g_need_rescan) {
+    g_need_rescan = false;
+    if (!g_bonded_addr.isEmpty() &&
+        g_state == vsw::AdapterState::kConnecting &&
+        !NimBLEDevice::getScan()->isScanning()) {
+      start_scan();  // auto-reconnect to the bonded peer
+    }
+  }
 
   // Short press: type the test password (standalone USB HID test).
   static uint32_t press_start_ms = 0;
