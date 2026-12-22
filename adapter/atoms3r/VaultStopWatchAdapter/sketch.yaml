@@ -1,0 +1,11 @@
+# Arduino CLI / Arduino IDE sketch profile
+# Usage: arduino-cli compile --profile atoms3r
+profiles:
+  atoms3r:
+    fqbn: m5stack:esp32:m5stack_atoms3:USBMode=otg,CDCOnBoot=cdc
+    platforms:
+      - platform: m5stack:esp32
+    libraries:
+      - M5Unified
+      - NimBLE-Arduino
+default_profile: atoms3r
