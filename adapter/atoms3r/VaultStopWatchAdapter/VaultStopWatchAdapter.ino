@@ -62,7 +62,7 @@ void set_state(vsw::AdapterState state) {
   uint32_t status_color = TFT_WHITE;
   switch (state) {
     case vsw::AdapterState::kIdle:
-      status = "Not\nConnected";
+      status = "Not Connected";
       status_color = TFT_LIGHTGREY;
       break;
     case vsw::AdapterState::kPairing:
@@ -88,10 +88,16 @@ void set_state(vsw::AdapterState state) {
   M5.Display.setTextSize(1);
   M5.Display.drawString("BLE KB", w / 2, 16);
 
-  // Status
+  // Status (drawn line by line; drawString does not handle "\n")
   M5.Display.setTextColor(status_color, TFT_BLACK);
-  M5.Display.setTextSize(2);
-  M5.Display.drawString(status, w / 2, h / 2 - 4);
+  if (state == vsw::AdapterState::kIdle) {
+    M5.Display.setTextSize(2);
+    M5.Display.drawString("Not", w / 2, h / 2 - 16);
+    M5.Display.drawString("Connected", w / 2, h / 2 + 8);
+  } else {
+    M5.Display.setTextSize(2);
+    M5.Display.drawString(status, w / 2, h / 2 - 4);
+  }
 
   // Hint
   M5.Display.setTextColor(TFT_DARKGREY, TFT_BLACK);
