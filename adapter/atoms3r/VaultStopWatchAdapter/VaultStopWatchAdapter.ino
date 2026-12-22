@@ -133,7 +133,9 @@ class ClientCallbacks : public NimBLEClientCallbacks {
                   info.isEncrypted(), info.isBonded());
     if (!info.isEncrypted() || !info.isBonded()) {
       Serial.println("[adapter] rejecting unencrypted/unbonded link");
-      NimBLEDevice::getClientByID(info.getConnHandle())->disconnect();
+      if (g_client != nullptr) {
+        g_client->disconnect();
+      }
       return;
     }
     if (g_bonded_addr.isEmpty()) {
