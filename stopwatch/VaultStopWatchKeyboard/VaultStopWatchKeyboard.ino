@@ -5,7 +5,7 @@
 // USB HID output is disabled for now; the USB port is only for
 // flashing / Serial logs.
 //
-// Board: M5StopWatch.
+// Board: M5StopWatch. Key output assumes a JIS keyboard layout on the host.
 
 #include <Arduino.h>
 #include <M5Unified.h>
@@ -13,6 +13,9 @@
 #include <Wire.h>
 
 namespace {
+
+#define DBG(fmt, ...) \
+  Serial.printf("[%lu] " fmt "\n", millis(), ##__VA_ARGS__)
 
 // ---------------------------------------------------------------- BLE HID
 const uint8_t kReportMap[] = {
@@ -28,17 +31,20 @@ NimBLECharacteristic* g_input_report = nullptr;
 bool g_ble_connected = false;
 
 class ServerCallbacks : public NimBLEServerCallbacks {
-  void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) override {
+  void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int reason) override {
+    DBG("BLE disconnected reason=%d", reason);
     g_ble_connected = false;
     NimBLEDevice::startAdvertising();
   }
   void onAuthenticationComplete(NimBLEConnInfo& info) override {
     g_ble_connected = info.isEncrypted() && info.isBonded();
+    DBG("BLE auth encrypted=%d bonded=%d connected=%d", info.isEncrypted(),
+        info.isBonded(), g_ble_connected);
   }
 };
 
 // ------------------------------------------------------------- key sending
-// US layout: character -> (modifier, keycode). Returns false if unmapped.
+// JIS layout: character -> (modifier, keycode). Returns false if unmapped.
 bool char_to_hid(char c, uint8_t* modifier, uint8_t* keycode) {
   *modifier = 0;
   if (c >= 'a' && c <= 'z') {
@@ -54,6 +60,7 @@ bool char_to_hid(char c, uint8_t* modifier, uint8_t* keycode) {
     *keycode = 0x1E + (c - '1');
     return true;
   }
+  // JIS layout mapping (host PC set to Japanese keyboard).
   switch (c) {
     case '0': *keycode = 0x27; return true;
     case ' ': *keycode = 0x2C; return true;
@@ -61,37 +68,37 @@ bool char_to_hid(char c, uint8_t* modifier, uint8_t* keycode) {
     case '\b': *keycode = 0x2A; return true;
     case '\t': *keycode = 0x2B; return true;
     case '-': *keycode = 0x2D; return true;
-    case '=': *keycode = 0x2E; return true;
-    case '[': *keycode = 0x2F; return true;
-    case ']': *keycode = 0x30; return true;
-    case '\\': *keycode = 0x31; return true;
+    case '=': *modifier = 0x02; *keycode = 0x2D; return true;
+    case '^': *keycode = 0x2E; return true;
+    case '~': *modifier = 0x02; *keycode = 0x2E; return true;
+    case '\\': *keycode = 0x87; return true;  // Intl1
+    case '|': *modifier = 0x02; *keycode = 0x87; return true;
+    case '@': *keycode = 0x2F; return true;
+    case '`': *modifier = 0x02; *keycode = 0x2F; return true;
+    case '[': *keycode = 0x30; return true;
+    case '{': *modifier = 0x02; *keycode = 0x30; return true;
     case ';': *keycode = 0x33; return true;
-    case '\'': *keycode = 0x34; return true;
-    case '`': *keycode = 0x35; return true;
+    case '+': *modifier = 0x02; *keycode = 0x33; return true;
+    case ':': *keycode = 0x34; return true;
+    case '*': *modifier = 0x02; *keycode = 0x34; return true;
+    case ']': *keycode = 0x32; return true;
+    case '}': *modifier = 0x02; *keycode = 0x32; return true;
     case ',': *keycode = 0x36; return true;
+    case '<': *modifier = 0x02; *keycode = 0x36; return true;
     case '.': *keycode = 0x37; return true;
+    case '>': *modifier = 0x02; *keycode = 0x37; return true;
     case '/': *keycode = 0x38; return true;
+    case '?': *modifier = 0x02; *keycode = 0x38; return true;
+    case '_': *modifier = 0x02; *keycode = 0x87; return true;
     case '!': *modifier = 0x02; *keycode = 0x1E; return true;
-    case '@': *modifier = 0x02; *keycode = 0x1F; return true;
+    case '"': *modifier = 0x02; *keycode = 0x1F; return true;
     case '#': *modifier = 0x02; *keycode = 0x20; return true;
     case '$': *modifier = 0x02; *keycode = 0x21; return true;
     case '%': *modifier = 0x02; *keycode = 0x22; return true;
-    case '^': *modifier = 0x02; *keycode = 0x23; return true;
-    case '&': *modifier = 0x02; *keycode = 0x24; return true;
-    case '*': *modifier = 0x02; *keycode = 0x25; return true;
-    case '(': *modifier = 0x02; *keycode = 0x26; return true;
-    case ')': *modifier = 0x02; *keycode = 0x27; return true;
-    case '_': *modifier = 0x02; *keycode = 0x2D; return true;
-    case '+': *modifier = 0x02; *keycode = 0x2E; return true;
-    case '{': *modifier = 0x02; *keycode = 0x2F; return true;
-    case '}': *modifier = 0x02; *keycode = 0x30; return true;
-    case '|': *modifier = 0x02; *keycode = 0x31; return true;
-    case ':': *modifier = 0x02; *keycode = 0x33; return true;
-    case '"': *modifier = 0x02; *keycode = 0x34; return true;
-    case '~': *modifier = 0x02; *keycode = 0x35; return true;
-    case '<': *modifier = 0x02; *keycode = 0x36; return true;
-    case '>': *modifier = 0x02; *keycode = 0x37; return true;
-    case '?': *modifier = 0x02; *keycode = 0x38; return true;
+    case '&': *modifier = 0x02; *keycode = 0x23; return true;
+    case '\'': *modifier = 0x02; *keycode = 0x24; return true;
+    case '(': *modifier = 0x02; *keycode = 0x25; return true;
+    case ')': *modifier = 0x02; *keycode = 0x26; return true;
     default: return false;
   }
 }
@@ -112,7 +119,12 @@ void send_char(char c) {
   uint8_t modifier = 0;
   uint8_t keycode = 0;
   if (char_to_hid(c, &modifier, &keycode)) {
+    DBG("send char='%c' (0x%02X) modifier=0x%02X keycode=0x%02X ble=%d",
+        (c >= 0x20 && c < 0x7F) ? c : '?', c, modifier, keycode,
+        g_ble_connected);
     send_report(modifier, keycode);
+  } else {
+    DBG("unmapped char 0x%02X", c);
   }
 }
 
@@ -234,14 +246,17 @@ void handle_tap(int16_t x, int16_t y) {
       g_pressed_key = i;
       draw_key(i, true);
       vibrate();
+      DBG("tap key='%s' at (%d,%d)", k.label, x, y);
       if (strcmp(k.label, "SH") == 0) {
         g_shift = !g_shift;
+        DBG("shift=%d", g_shift);
         draw();
       } else if (strcmp(k.label, "123") == 0 ||
                  strcmp(k.label, "abc") == 0) {
         g_layer =
             g_layer == Layer::kAlpha ? Layer::kSymbol : Layer::kAlpha;
         g_shift = false;
+        DBG("layer=%d", static_cast<int>(g_layer));
         draw();
       } else if (k.output != 0) {
         send_char(k.output);
@@ -324,6 +339,7 @@ void setup() {
   advertising->start();
 
   draw();
+  DBG("ready: advertising as VaultStopWatch");
 }
 
 void loop() {
@@ -349,10 +365,12 @@ void loop() {
     }
   }
   if (M5.BtnA.wasPressed()) {
+    DBG("BtnA (backspace)");
     vibrate();
     send_char('\b');
   }
   if (M5.BtnB.wasPressed()) {
+    DBG("BtnB (enter)");
     vibrate();
     send_char('\n');
   }
