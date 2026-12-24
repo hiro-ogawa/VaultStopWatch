@@ -16,3 +16,6 @@ vault*.json
 
 # local test config (contains test password)
 **/test_config.h
+
+# arduino-cli build cache
+.build/

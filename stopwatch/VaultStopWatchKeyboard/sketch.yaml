@@ -1,0 +1,12 @@
+# Arduino CLI sketch profile
+# Usage: arduino-cli compile --profile stopwatch
+profiles:
+  stopwatch:
+    fqbn: m5stack:esp32:m5stack_stopwatch:USBMode=default,CDCOnBoot=cdc
+    platforms:
+      - platform: m5stack:esp32 (3.3.10)
+        platform_index_url: https://static-cdn.m5stack.com/resource/arduino/package_m5stack_index.json
+    libraries:
+      - M5Unified (0.3.1)
+      - NimBLE-Arduino (2.6.1)
+default_profile: stopwatch
