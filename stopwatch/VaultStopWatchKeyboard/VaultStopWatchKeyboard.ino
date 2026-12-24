@@ -207,6 +207,8 @@ void build_layout() {
 
 int g_pressed_key = -1;
 uint32_t g_vibration_off_ms = 0;
+char g_repeat_char = 0;        // character being held for key repeat
+uint32_t g_repeat_next_ms = 0; // when the next repeat fires
 
 void draw_key(int i, bool pressed) {
   const Key& k = g_keys[i];
@@ -260,6 +262,8 @@ void handle_tap(int16_t x, int16_t y) {
         draw();
       } else if (k.output != 0) {
         send_char(k.output);
+        g_repeat_char = k.output;
+        g_repeat_next_ms = millis() + 400;  // initial delay before repeat
         if (g_shift && g_layer == Layer::kAlpha) {
           g_shift = false;  // one-shot shift
           draw();
@@ -357,9 +361,15 @@ void loop() {
   if (touch.wasPressed()) {
     handle_tap(touch.x, touch.y);
   }
+  if (touch.isPressed() && g_repeat_char != 0 &&
+      millis() >= g_repeat_next_ms) {
+    send_char(g_repeat_char);
+    g_repeat_next_ms = millis() + 80;  // repeat interval
+  }
   if (touch.wasReleased() && g_pressed_key >= 0) {
     const int released = g_pressed_key;
     g_pressed_key = -1;
+    g_repeat_char = 0;
     if (released < g_key_count) {
       draw_key(released, false);
     }
