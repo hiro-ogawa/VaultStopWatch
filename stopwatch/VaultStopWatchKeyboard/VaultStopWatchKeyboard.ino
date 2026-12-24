@@ -12,6 +12,8 @@
 #include <NimBLEDevice.h>
 #include <Preferences.h>
 #include <Wire.h>
+#include <algorithm>
+#include <cmath>
 #include <esp_random.h>
 #include <mbedtls/gcm.h>
 #include <mbedtls/pkcs5.h>
@@ -332,6 +334,12 @@ uint32_t g_pin_last_digit_ms = 0;  // for briefly showing the last digit
 enum class PinChange { kNone, kCurrent, kNew };
 PinChange g_pin_change = PinChange::kNone;
 
+// Touch calibration: display = [a b; d e] * raw + [c; f]
+float g_cal[6] = {1, 0, 0, 0, 1, 0};
+bool g_calibrating = false;
+int g_cal_step = 0;
+int16_t g_cal_raw[4][2] = {};
+
 struct Key {
   const char* label;
   char output;       // 0 for special keys
@@ -432,11 +440,12 @@ void build_layout() {
              g_vibration_enabled ? "ON" : "OFF");
     snprintf(rep_label, sizeof(rep_label), "Key repeat: %s",
              g_repeat_enabled ? "ON" : "OFF");
-    add_key(vib_label, 0, 83, 124, 300, 54);
-    add_key(rep_label, 0, 83, 186, 300, 54);
-    add_key("Change PIN", 0, 83, 248, 300, 54);
-    add_key("Erase BLE bond", 0, 83, 310, 300, 54);
-    add_key("Erase vault", 0, 83, 372, 300, 54);
+    add_key(vib_label, 0, 83, 118, 300, 48);
+    add_key(rep_label, 0, 83, 172, 300, 48);
+    add_key("Change PIN", 0, 83, 226, 300, 48);
+    add_key("Touch calibration", 0, 83, 280, 300, 48);
+    add_key("Erase BLE bond", 0, 83, 334, 300, 48);
+    add_key("Erase vault", 0, 83, 388, 300, 48);
     return;
   }
   const int key_h = 62;
@@ -498,7 +507,94 @@ void vibrate() {
   g_vibration_off_ms = millis() + 40;
 }
 
+// Solve least-squares affine transform from 4 raw->target points.
+bool solve_calibration(const int16_t targets[4][2]) {
+  // Normal equations for [a b c] and [d e f] share the same matrix.
+  double m[3][3] = {};
+  double vx[3] = {};
+  double vy[3] = {};
+  for (int i = 0; i < 4; ++i) {
+    const double r[3] = {static_cast<double>(g_cal_raw[i][0]),
+                         static_cast<double>(g_cal_raw[i][1]), 1.0};
+    for (int a = 0; a < 3; ++a) {
+      for (int b = 0; b < 3; ++b) m[a][b] += r[a] * r[b];
+      vx[a] += r[a] * targets[i][0];
+      vy[a] += r[a] * targets[i][1];
+    }
+  }
+  // Gaussian elimination with partial pivoting (augmented with vx, vy).
+  double aug[3][5];
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) aug[i][j] = m[i][j];
+    aug[i][3] = vx[i];
+    aug[i][4] = vy[i];
+  }
+  for (int col = 0; col < 3; ++col) {
+    int pivot = col;
+    for (int row = col + 1; row < 3; ++row) {
+      if (fabs(aug[row][col]) > fabs(aug[pivot][col])) pivot = row;
+    }
+    if (fabs(aug[pivot][col]) < 1e-9) return false;
+    if (pivot != col) {
+      for (int j = 0; j < 5; ++j) std::swap(aug[col][j], aug[pivot][j]);
+    }
+    for (int row = col + 1; row < 3; ++row) {
+      const double factor = aug[row][col] / aug[col][col];
+      for (int j = col; j < 5; ++j) aug[row][j] -= factor * aug[col][j];
+    }
+  }
+  double sol[3][2];
+  for (int i = 2; i >= 0; --i) {
+    for (int k = 0; k < 2; ++k) {
+      double sum = aug[i][3 + k];
+      for (int j = i + 1; j < 3; ++j) sum -= aug[i][j] * sol[j][k];
+      sol[i][k] = sum / aug[i][i];
+    }
+  }
+  g_cal[0] = sol[0][0];
+  g_cal[1] = sol[1][0];
+  g_cal[2] = sol[2][0];
+  g_cal[3] = sol[0][1];
+  g_cal[4] = sol[1][1];
+  g_cal[5] = sol[2][1];
+  return true;
+}
+
+void cal_targets(int16_t targets[4][2]) {
+  const int cx = M5.Display.width() / 2;
+  const int cy = M5.Display.height() / 2;
+  targets[0][0] = cx;      targets[0][1] = 70;        // top
+  targets[1][0] = cx;      targets[1][1] = 2 * cy - 70;  // bottom
+  targets[2][0] = 70;      targets[2][1] = cy;        // left
+  targets[3][0] = 2 * cx - 70; targets[3][1] = cy;    // right
+}
+
+void draw_calibration() {
+  int16_t targets[4][2];
+  cal_targets(targets);
+  M5.Display.fillScreen(TFT_BLACK);
+  M5.Display.setTextDatum(middle_center);
+  M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
+  M5.Display.setTextSize(2);
+  M5.Display.drawString("Tap the target", M5.Display.width() / 2,
+                        M5.Display.height() / 2 - 30);
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%d / 4", g_cal_step + 1);
+  M5.Display.drawString(buf, M5.Display.width() / 2,
+                        M5.Display.height() / 2 + 10);
+  const int x = targets[g_cal_step][0];
+  const int y = targets[g_cal_step][1];
+  M5.Display.drawCircle(x, y, 18, TFT_RED);
+  M5.Display.drawLine(x - 28, y, x + 28, y, TFT_RED);
+  M5.Display.drawLine(x, y - 28, x, y + 28, TFT_RED);
+  M5.Display.fillCircle(x, y, 3, TFT_RED);
+}
+
 void draw() {
+  if (g_calibrating) {
+    draw_calibration();
+    return;
+  }
   build_layout();
   M5.Display.fillScreen(TFT_BLACK);
   M5.Display.setTextDatum(middle_center);
@@ -678,6 +774,10 @@ void handle_tap(int16_t x, int16_t y) {
           g_repeat_enabled = !g_repeat_enabled;
           g_prefs.putBool("repeat", g_repeat_enabled);
           DBG("repeat=%d", g_repeat_enabled);
+        } else if (strcmp(k.label, "Touch calibration") == 0) {
+          g_calibrating = true;
+          g_cal_step = 0;
+          DBG("touch calibration started");
         } else if (strcmp(k.label, "Erase BLE bond") == 0) {
           NimBLEDevice::deleteAllBonds();
           DBG("BLE bonds erased");
@@ -730,6 +830,11 @@ void setup() {
   g_prefs.begin("vsw-kb", false);
   g_vibration_enabled = g_prefs.getBool("vibration", true);
   g_repeat_enabled = g_prefs.getBool("repeat", true);
+  for (int i = 0; i < 6; ++i) {
+    char key[8];
+    snprintf(key, sizeof(key), "cal%d", i);
+    g_cal[i] = g_prefs.getFloat(key, g_cal[i]);
+  }
 
   NimBLEDevice::init("VaultStopWatch");
   NimBLEDevice::setSecurityAuth(true, false, true);
@@ -817,11 +922,40 @@ void loop() {
     g_touch_marker_y = touch.y;
     g_touch_marker_until_ms = millis() + 800;
     DBG("touch raw (%d,%d)", touch.x, touch.y);
-    // Touch coordinates can exceed the display size near the edges;
-    // clamp before hit-testing.
-    const int16_t tx = constrain(touch.x, 0, M5.Display.width() - 1);
-    const int16_t ty = constrain(touch.y, 0, M5.Display.height() - 1);
-    handle_tap(tx, ty);
+    if (g_calibrating) {
+      g_cal_raw[g_cal_step][0] = touch.x;
+      g_cal_raw[g_cal_step][1] = touch.y;
+      DBG("calibration point %d: raw (%d,%d)", g_cal_step, touch.x, touch.y);
+      vibrate();
+      ++g_cal_step;
+      if (g_cal_step >= 4) {
+        int16_t targets[4][2];
+        cal_targets(targets);
+        if (solve_calibration(targets)) {
+          for (int i = 0; i < 6; ++i) {
+            char key[8];
+            snprintf(key, sizeof(key), "cal%d", i);
+            g_prefs.putFloat(key, g_cal[i]);
+          }
+          DBG("calibration saved: a=%.4f b=%.4f c=%.1f d=%.4f e=%.4f f=%.1f",
+              g_cal[0], g_cal[1], g_cal[2], g_cal[3], g_cal[4], g_cal[5]);
+        } else {
+          DBG("calibration failed");
+        }
+        g_calibrating = false;
+        g_cal_step = 0;
+      }
+      draw();
+    } else {
+      // Apply calibration, then clamp to the display bounds.
+      const int16_t tx = constrain(
+          static_cast<int>(g_cal[0] * touch.x + g_cal[1] * touch.y + g_cal[2]),
+          0, M5.Display.width() - 1);
+      const int16_t ty = constrain(
+          static_cast<int>(g_cal[3] * touch.x + g_cal[4] * touch.y + g_cal[5]),
+          0, M5.Display.height() - 1);
+      handle_tap(tx, ty);
+    }
     draw();
   }
   static bool marker_shown = false;
