@@ -12,6 +12,9 @@
 #include <NimBLEDevice.h>
 #include <Preferences.h>
 #include <Wire.h>
+#include <esp_random.h>
+#include <mbedtls/gcm.h>
+#include <mbedtls/pkcs5.h>
 
 namespace {
 
@@ -129,6 +132,168 @@ void send_char(char c) {
   }
 }
 
+
+// ------------------------------------------------------------------ Vault
+// Prototype vault (no phone yet): 6-digit PIN -> PBKDF2 -> KEK wraps a
+// random master key (MK); entries are AES-GCM encrypted with MK.
+// Stored in NVS namespace "vsw-vault". Dummy entries only for now:
+// a short PIN alone does not resist offline brute force after flash
+// extraction, so do not store real passwords yet.
+constexpr int kPbkdf2Iterations = 50000;
+bool g_vault_unlocked = false;
+uint8_t g_master_key[32] = {0};
+struct VaultEntry { String name; String password; };
+VaultEntry g_entries[8];
+int g_entry_count = 0;
+uint32_t g_lockout_until_ms = 0;
+
+bool aes_gcm_encrypt(const uint8_t key[32], const uint8_t* plain, size_t len,
+                     uint8_t* out /* nonce12 + ct + tag16 */) {
+  esp_fill_random(out, 12);
+  mbedtls_gcm_context ctx;
+  mbedtls_gcm_init(&ctx);
+  bool ok = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key, 256) == 0 &&
+            mbedtls_gcm_crypt_and_tag(&ctx, MBEDTLS_GCM_ENCRYPT, len, out, 12,
+                                      nullptr, 0, plain, out + 12, 16,
+                                      out + 12 + len) == 0;
+  mbedtls_gcm_free(&ctx);
+  return ok;
+}
+
+bool aes_gcm_decrypt(const uint8_t key[32], const uint8_t* in, size_t in_len,
+                     uint8_t* plain) {
+  if (in_len < 28) return false;
+  const size_t len = in_len - 28;
+  mbedtls_gcm_context ctx;
+  mbedtls_gcm_init(&ctx);
+  bool ok = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key, 256) == 0 &&
+            mbedtls_gcm_auth_decrypt(&ctx, len, in, 12, nullptr, 0,
+                                     in + 12 + len, 16, in + 12, plain) == 0;
+  mbedtls_gcm_free(&ctx);
+  return ok;
+}
+
+void derive_kek(const String& pin, const uint8_t salt[16], uint8_t kek[32]) {
+  const uint32_t start = millis();
+  mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256,
+                                reinterpret_cast<const uint8_t*>(pin.c_str()),
+                                pin.length(), salt, 16, kPbkdf2Iterations,
+                                32, kek);
+  DBG("PBKDF2 %d iterations took %lu ms", kPbkdf2Iterations,
+      millis() - start);
+}
+
+bool vault_exists() {
+  Preferences prefs;
+  prefs.begin("vsw-vault", true);
+  const bool exists = prefs.isKey("wrapped_mk");
+  prefs.end();
+  return exists;
+}
+
+bool vault_create(const String& pin) {
+  uint8_t salt[16];
+  esp_fill_random(salt, sizeof(salt));
+  esp_fill_random(g_master_key, sizeof(g_master_key));
+  uint8_t kek[32];
+  derive_kek(pin, salt, kek);
+  uint8_t wrapped[12 + 32 + 16];
+  if (!aes_gcm_encrypt(kek, g_master_key, 32, wrapped)) return false;
+  // Dummy entries, one "name<TAB>password" per line.
+  const char* dummy =
+      "Example Mail\tdummy-mail-pass\n"
+      "Example Bank\tdummy-bank-pass\n"
+      "Example Shop\tdummy-shop-pass\n";
+  const size_t dummy_len = strlen(dummy);
+  uint8_t entries_blob[12 + 256 + 16];
+  if (!aes_gcm_encrypt(g_master_key,
+                       reinterpret_cast<const uint8_t*>(dummy), dummy_len,
+                       entries_blob)) {
+    return false;
+  }
+  Preferences prefs;
+  prefs.begin("vsw-vault", false);
+  prefs.putBytes("salt", salt, sizeof(salt));
+  prefs.putBytes("wrapped_mk", wrapped, sizeof(wrapped));
+  prefs.putBytes("entries", entries_blob, 12 + dummy_len + 16);
+  prefs.putInt("fails", 0);
+  prefs.end();
+  DBG("vault created with dummy entries");
+  return true;
+}
+
+bool vault_unlock(const String& pin) {
+  Preferences prefs;
+  prefs.begin("vsw-vault", false);
+  uint8_t salt[16];
+  uint8_t wrapped[12 + 32 + 16];
+  uint8_t entries_blob[12 + 256 + 16];
+  const size_t entries_len =
+      prefs.getBytes("entries", entries_blob, sizeof(entries_blob));
+  prefs.getBytes("salt", salt, sizeof(salt));
+  prefs.getBytes("wrapped_mk", wrapped, sizeof(wrapped));
+  uint8_t kek[32];
+  derive_kek(pin, salt, kek);
+  uint8_t mk[32];
+  if (!aes_gcm_decrypt(kek, wrapped, sizeof(wrapped), mk)) {
+    const int fails = prefs.getInt("fails", 0) + 1;
+    prefs.putInt("fails", fails);
+    prefs.end();
+    DBG("vault unlock failed (fails=%d)", fails);
+    if (fails >= 5) {
+      g_lockout_until_ms = millis() + 30000;
+      DBG("lockout 30s after %d failures", fails);
+    }
+    return false;
+  }
+  prefs.putInt("fails", 0);
+  prefs.end();
+  memcpy(g_master_key, mk, 32);
+  uint8_t plain[256] = {0};
+  if (!aes_gcm_decrypt(g_master_key, entries_blob, entries_len, plain)) {
+    DBG("entries decrypt failed");
+    return false;
+  }
+  g_entry_count = 0;
+  String text = reinterpret_cast<const char*>(plain);
+  int start = 0;
+  while (start < static_cast<int>(text.length()) && g_entry_count < 8) {
+    const int nl = text.indexOf('\n', start);
+    const String line = text.substring(start, nl < 0 ? text.length() : nl);
+    const int tab = line.indexOf('\t');
+    if (tab > 0) {
+      g_entries[g_entry_count].name = line.substring(0, tab);
+      g_entries[g_entry_count].password = line.substring(tab + 1);
+      ++g_entry_count;
+    }
+    if (nl < 0) break;
+    start = nl + 1;
+  }
+  g_vault_unlocked = true;
+  DBG("vault unlocked, %d entries", g_entry_count);
+  return true;
+}
+
+void vault_lock() {
+  memset(g_master_key, 0, sizeof(g_master_key));
+  for (int i = 0; i < g_entry_count; ++i) {
+    g_entries[i].name = "";
+    g_entries[i].password = "";
+  }
+  g_entry_count = 0;
+  g_vault_unlocked = false;
+  DBG("vault locked");
+}
+
+void vault_erase() {
+  vault_lock();
+  Preferences prefs;
+  prefs.begin("vsw-vault", false);
+  prefs.clear();
+  prefs.end();
+  DBG("vault erased");
+}
+
 // ------------------------------------------------------------------- UI
 enum class Layer { kAlpha, kSymbol };
 Layer g_layer = Layer::kAlpha;
@@ -181,6 +346,15 @@ int add_char_row(const char* chars, int y, int key_w, int key_h) {
 void build_layout() {
   g_key_count = 0;
   const int w = M5.Display.width();
+  if (g_mode == Mode::kPassword && g_vault_unlocked) {
+    int y = 120;
+    for (int i = 0; i < g_entry_count; ++i) {
+      add_key(g_entries[i].name.c_str(), 0, 83, y, 300, 62);
+      y += 70;
+    }
+    add_key("Lock", 0, 183, y, 100, 62);
+    return;
+  }
   if (g_mode == Mode::kPassword) {
     // PIN pad: 1-9, CLR 0 BS, ENT
     const char* rows[] = {"123", "456", "789"};
@@ -214,6 +388,7 @@ void build_layout() {
     add_key(vib_label, 0, 83, 150, 300, 62);
     add_key(rep_label, 0, 83, 222, 300, 62);
     add_key("Erase BLE bond", 0, 83, 294, 300, 62);
+    add_key("Erase vault", 0, 83, 366, 300, 62);
     return;
   }
   const int key_h = 62;
@@ -296,7 +471,11 @@ void draw() {
     M5.Display.setTextSize(2);
     String dots;
     for (size_t i = 0; i < g_pin.length(); ++i) dots += "*";
-    M5.Display.drawString(g_pin.isEmpty() ? "Enter PIN" : dots.c_str(),
+    M5.Display.drawString(
+        g_vault_unlocked ? "Tap entry to send"
+                         : (g_pin.isEmpty()
+                                ? (vault_exists() ? "Enter PIN" : "Set 6-digit PIN")
+                                : dots.c_str()),
                           M5.Display.width() / 2, 118);
   }
   for (int i = 0; i < g_key_count; ++i) {
@@ -311,6 +490,7 @@ void handle_tap(int16_t x, int16_t y) {
     if (next != g_mode) {
       g_mode = next;
       g_pin = "";
+      if (g_vault_unlocked) vault_lock();
       g_repeat_char = 0;
       DBG("mode=%d", static_cast<int>(g_mode));
       vibrate();
@@ -326,16 +506,40 @@ void handle_tap(int16_t x, int16_t y) {
       vibrate();
       DBG("tap key='%s' at (%d,%d)", k.label, x, y);
       if (g_mode == Mode::kPassword) {
-        if (strlen(k.label) == 1 && k.label[0] >= '0' && k.label[0] <= '9') {
-          if (g_pin.length() < 12) g_pin += k.label[0];
+        if (g_vault_unlocked) {
+          if (strcmp(k.label, "Lock") == 0) {
+            vault_lock();
+          } else {
+            for (int e = 0; e < g_entry_count; ++e) {
+              if (g_entries[e].name == k.label) {
+                DBG("sending entry '%s'", k.label);
+                for (size_t c = 0; c < g_entries[e].password.length(); ++c) {
+                  send_char(g_entries[e].password[c]);
+                  delay(30);
+                }
+                send_char('\n');
+              }
+            }
+          }
+        } else if (strlen(k.label) == 1 && k.label[0] >= '0' &&
+                   k.label[0] <= '9') {
+          if (g_pin.length() < 6) g_pin += k.label[0];
         } else if (strcmp(k.label, "CLR") == 0) {
           g_pin = "";
         } else if (strcmp(k.label, "BS") == 0) {
           if (!g_pin.isEmpty()) g_pin.remove(g_pin.length() - 1);
         } else if (strcmp(k.label, "ENT") == 0) {
-          // Vault unlock is not implemented yet; never log the PIN itself.
-          DBG("PIN entered (length=%u), vault not implemented",
-              g_pin.length());
+          if (millis() < g_lockout_until_ms) {
+            DBG("locked out, %lu ms left", g_lockout_until_ms - millis());
+          } else if (g_pin.length() != 6) {
+            DBG("PIN must be 6 digits (got %u)", g_pin.length());
+          } else if (!vault_exists()) {
+            if (vault_create(g_pin)) {
+              vault_unlock(g_pin);
+            }
+          } else {
+            vault_unlock(g_pin);
+          }
           g_pin = "";
         }
         draw();
@@ -351,6 +555,8 @@ void handle_tap(int16_t x, int16_t y) {
         } else if (strcmp(k.label, "Erase BLE bond") == 0) {
           NimBLEDevice::deleteAllBonds();
           DBG("BLE bonds erased");
+        } else if (strcmp(k.label, "Erase vault") == 0) {
+          vault_erase();
         }
         draw();
       } else if (strcmp(k.label, "SH") == 0) {
