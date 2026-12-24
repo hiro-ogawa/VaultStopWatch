@@ -305,6 +305,12 @@ void vault_lock() {
   DBG("vault locked");
 }
 
+// Defined later in the file; needed here for settings restore.
+extern Preferences g_prefs;
+extern bool g_vibration_enabled;
+extern bool g_repeat_enabled;
+extern float g_cal[6];
+
 struct NvsBlobBackup {
   char key[16];
   std::vector<uint8_t> value;
