@@ -246,7 +246,7 @@ bool vault_unlock(const String& pin) {
     }
     return false;
   }
-  prefs.putInt("fails", 0);
+  if (prefs.getInt("fails", 0) != 0) prefs.putInt("fails", 0);
   prefs.end();
   memcpy(g_master_key, mk, 32);
   uint8_t plain[256] = {0};
