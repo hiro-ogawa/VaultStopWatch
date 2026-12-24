@@ -10,6 +10,7 @@
 #include <Arduino.h>
 #include <M5Unified.h>
 #include <NimBLEDevice.h>
+#include <Preferences.h>
 #include <Wire.h>
 
 namespace {
@@ -133,6 +134,14 @@ enum class Layer { kAlpha, kSymbol };
 Layer g_layer = Layer::kAlpha;
 bool g_shift = false;
 
+enum class Mode { kKeyboard, kPassword, kSettings };
+Mode g_mode = Mode::kKeyboard;
+
+Preferences g_prefs;
+bool g_vibration_enabled = true;
+bool g_repeat_enabled = true;
+String g_pin;  // password-mode PIN entry (vault not implemented yet)
+
 struct Key {
   const char* label;
   char output;       // 0 for special keys
@@ -172,6 +181,41 @@ int add_char_row(const char* chars, int y, int key_w, int key_h) {
 void build_layout() {
   g_key_count = 0;
   const int w = M5.Display.width();
+  if (g_mode == Mode::kPassword) {
+    // PIN pad: 1-9, CLR 0 BS, ENT
+    const char* rows[] = {"123", "456", "789"};
+    int y = 150;
+    for (const char* row : rows) {
+      int x = 83;
+      for (int i = 0; i < 3; ++i) {
+        static char labels[9][2];
+        const int idx = (y - 150) / 62 * 3 + i;
+        labels[idx][0] = row[i];
+        labels[idx][1] = '\0';
+        add_key(labels[idx], 0, x, y, 100, 62);
+        x += 100;
+      }
+      y += 62;
+    }
+    add_key("CLR", 0, 83, y, 100, 62);
+    add_key("0", 0, 183, y, 100, 62);
+    add_key("BS", 0, 283, y, 100, 62);
+    y += 62;
+    add_key("ENT", 0, 183, y, 100, 62);
+    return;
+  }
+  if (g_mode == Mode::kSettings) {
+    static char vib_label[24];
+    static char rep_label[24];
+    snprintf(vib_label, sizeof(vib_label), "Vibration: %s",
+             g_vibration_enabled ? "ON" : "OFF");
+    snprintf(rep_label, sizeof(rep_label), "Key repeat: %s",
+             g_repeat_enabled ? "ON" : "OFF");
+    add_key(vib_label, 0, 83, 150, 300, 62);
+    add_key(rep_label, 0, 83, 222, 300, 62);
+    add_key("Erase BLE bond", 0, 83, 294, 300, 62);
+    return;
+  }
   const int key_h = 62;
   int y = 92;
   if (g_layer == Layer::kAlpha) {
@@ -223,6 +267,7 @@ void draw_key(int i, bool pressed) {
 }
 
 void vibrate() {
+  if (!g_vibration_enabled) return;
   M5.Power.setVibration(160);
   g_vibration_off_ms = millis() + 40;
 }
@@ -231,17 +276,48 @@ void draw() {
   build_layout();
   M5.Display.fillScreen(TFT_BLACK);
   M5.Display.setTextDatum(middle_center);
-  M5.Display.setTextSize(2);
-  M5.Display.setTextColor(g_ble_connected ? TFT_GREEN : TFT_DARKGREY,
-                          TFT_BLACK);
-  M5.Display.drawString(g_ble_connected ? "BLE Connected" : "BLE ---",
-                        M5.Display.width() / 2, 44);
+  // Mode tabs
+  const char* tabs[] = {"KB", "PW", "SET"};
+  for (int i = 0; i < 3; ++i) {
+    const int x = 83 + i * 100;
+    const bool active = static_cast<int>(g_mode) == i;
+    M5.Display.fillRoundRect(x + 2, 24, 96, 44, 8,
+                             active ? TFT_DARKGREEN : TFT_DARKGREY);
+    M5.Display.setTextColor(TFT_WHITE,
+                            active ? TFT_DARKGREEN : TFT_DARKGREY);
+    M5.Display.setTextSize(2);
+    M5.Display.drawString(tabs[i], x + 50, 46);
+  }
+  // BLE status dot
+  M5.Display.fillCircle(M5.Display.width() / 2, 84, 6,
+                        g_ble_connected ? TFT_GREEN : TFT_DARKGREY);
+  if (g_mode == Mode::kPassword) {
+    M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
+    M5.Display.setTextSize(2);
+    String dots;
+    for (size_t i = 0; i < g_pin.length(); ++i) dots += "*";
+    M5.Display.drawString(g_pin.isEmpty() ? "Enter PIN" : dots.c_str(),
+                          M5.Display.width() / 2, 118);
+  }
   for (int i = 0; i < g_key_count; ++i) {
     draw_key(i, i == g_pressed_key);
   }
 }
 
 void handle_tap(int16_t x, int16_t y) {
+  // Mode tabs
+  if (y >= 24 && y < 68 && x >= 83 && x < 383) {
+    const Mode next = static_cast<Mode>((x - 83) / 100);
+    if (next != g_mode) {
+      g_mode = next;
+      g_pin = "";
+      g_repeat_char = 0;
+      DBG("mode=%d", static_cast<int>(g_mode));
+      vibrate();
+      draw();
+    }
+    return;
+  }
   for (int i = 0; i < g_key_count; ++i) {
     const Key& k = g_keys[i];
     if (x >= k.x && x < k.x + k.w && y >= k.y && y < k.y + k.h) {
@@ -249,7 +325,35 @@ void handle_tap(int16_t x, int16_t y) {
       draw_key(i, true);
       vibrate();
       DBG("tap key='%s' at (%d,%d)", k.label, x, y);
-      if (strcmp(k.label, "SH") == 0) {
+      if (g_mode == Mode::kPassword) {
+        if (strlen(k.label) == 1 && k.label[0] >= '0' && k.label[0] <= '9') {
+          if (g_pin.length() < 12) g_pin += k.label[0];
+        } else if (strcmp(k.label, "CLR") == 0) {
+          g_pin = "";
+        } else if (strcmp(k.label, "BS") == 0) {
+          if (!g_pin.isEmpty()) g_pin.remove(g_pin.length() - 1);
+        } else if (strcmp(k.label, "ENT") == 0) {
+          // Vault unlock is not implemented yet; never log the PIN itself.
+          DBG("PIN entered (length=%u), vault not implemented",
+              g_pin.length());
+          g_pin = "";
+        }
+        draw();
+      } else if (g_mode == Mode::kSettings) {
+        if (strncmp(k.label, "Vibration", 9) == 0) {
+          g_vibration_enabled = !g_vibration_enabled;
+          g_prefs.putBool("vibration", g_vibration_enabled);
+          DBG("vibration=%d", g_vibration_enabled);
+        } else if (strncmp(k.label, "Key repeat", 10) == 0) {
+          g_repeat_enabled = !g_repeat_enabled;
+          g_prefs.putBool("repeat", g_repeat_enabled);
+          DBG("repeat=%d", g_repeat_enabled);
+        } else if (strcmp(k.label, "Erase BLE bond") == 0) {
+          NimBLEDevice::deleteAllBonds();
+          DBG("BLE bonds erased");
+        }
+        draw();
+      } else if (strcmp(k.label, "SH") == 0) {
         g_shift = !g_shift;
         DBG("shift=%d", g_shift);
         draw();
@@ -291,6 +395,9 @@ void setup() {
   auto cfg = M5.config();
   M5.begin(cfg);
   Serial.begin(115200);
+  g_prefs.begin("vsw-kb", false);
+  g_vibration_enabled = g_prefs.getBool("vibration", true);
+  g_repeat_enabled = g_prefs.getBool("repeat", true);
 
   NimBLEDevice::init("VaultStopWatch");
   NimBLEDevice::setSecurityAuth(true, false, true);
@@ -361,7 +468,7 @@ void loop() {
   if (touch.wasPressed()) {
     handle_tap(touch.x, touch.y);
   }
-  if (touch.isPressed() && g_repeat_char != 0 &&
+  if (touch.isPressed() && g_repeat_enabled && g_repeat_char != 0 &&
       millis() >= g_repeat_next_ms) {
     send_char(g_repeat_char);
     g_repeat_next_ms = millis() + 80;  // repeat interval
