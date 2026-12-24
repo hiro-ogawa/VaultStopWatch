@@ -429,11 +429,11 @@ void build_layout() {
              g_vibration_enabled ? "ON" : "OFF");
     snprintf(rep_label, sizeof(rep_label), "Key repeat: %s",
              g_repeat_enabled ? "ON" : "OFF");
-    add_key(vib_label, 0, 83, 150, 300, 62);
-    add_key(rep_label, 0, 83, 222, 300, 62);
-    add_key("Change PIN", 0, 83, 294, 300, 62);
-    add_key("Erase BLE bond", 0, 83, 366, 300, 62);
-    add_key("Erase vault", 0, 83, 438, 300, 62);
+    add_key(vib_label, 0, 83, 124, 300, 54);
+    add_key(rep_label, 0, 83, 186, 300, 54);
+    add_key("Change PIN", 0, 83, 248, 300, 54);
+    add_key("Erase BLE bond", 0, 83, 310, 300, 54);
+    add_key("Erase vault", 0, 83, 372, 300, 54);
     return;
   }
   const int key_h = 62;
