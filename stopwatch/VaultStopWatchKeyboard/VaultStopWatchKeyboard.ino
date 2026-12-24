@@ -211,7 +211,7 @@ bool vault_create(const String& pin) {
       "Example Bank\tdummy-bank-pass\n"
       "Example Shop\tdummy-shop-pass\n";
   const size_t dummy_len = strlen(dummy);
-  uint8_t entries_blob[12 + 256 + 16];
+  uint8_t entries_blob[12 + 1024 + 16];
   if (!aes_gcm_encrypt(g_master_key,
                        reinterpret_cast<const uint8_t*>(dummy), dummy_len,
                        entries_blob)) {
@@ -234,7 +234,7 @@ bool vault_unlock(const String& pin) {
   prefs.begin("vsw-vault", false);
   uint8_t salt[16];
   uint8_t wrapped[12 + 32 + 16];
-  uint8_t entries_blob[12 + 256 + 16];
+  uint8_t entries_blob[12 + 1024 + 16];
   const size_t entries_len =
       prefs.getBytes("entries", entries_blob, sizeof(entries_blob));
   prefs.getBytes("salt", salt, sizeof(salt));
@@ -257,7 +257,7 @@ bool vault_unlock(const String& pin) {
   if (prefs.getInt("fails", 0) != 0) prefs.putInt("fails", 0);
   prefs.end();
   memcpy(g_master_key, mk, 32);
-  uint8_t plain[256] = {0};
+  uint8_t plain[1024] = {0};
   if (!aes_gcm_decrypt(g_master_key, entries_blob, entries_len, plain)) {
     DBG("entries decrypt failed");
     return false;
@@ -302,6 +302,33 @@ void vault_erase() {
   DBG("vault erased");
 }
 
+bool vault_save_entries() {
+  if (!g_vault_unlocked) return false;
+  String text;
+  for (int i = 0; i < g_entry_count; ++i) {
+    text += g_entries[i].name;
+    text += "\t";
+    text += g_entries[i].password;
+    text += "\n";
+  }
+  if (text.length() > 1024) {
+    DBG("entries too large (%u bytes)", text.length());
+    return false;
+  }
+  uint8_t blob[12 + 1024 + 16];
+  if (!aes_gcm_encrypt(g_master_key,
+                       reinterpret_cast<const uint8_t*>(text.c_str()),
+                       text.length(), blob)) {
+    return false;
+  }
+  Preferences prefs;
+  prefs.begin("vsw-vault", false);
+  prefs.putBytes("entries", blob, 12 + text.length() + 16);
+  prefs.end();
+  DBG("entries saved (%d)", g_entry_count);
+  return true;
+}
+
 // Re-wrap the master key with a new PIN. Requires the vault to be
 // unlocked (master key in RAM).
 bool vault_change_pin(const String& new_pin) {
@@ -337,6 +364,11 @@ String g_pin;  // PIN entry buffer
 uint32_t g_pin_last_digit_ms = 0;  // for briefly showing the last digit
 enum class PinChange { kNone, kCurrent, kNew };
 PinChange g_pin_change = PinChange::kNone;
+enum class EntryEdit { kNone, kName, kPassword };
+EntryEdit g_entry_edit = EntryEdit::kNone;
+String g_edit_name;
+String g_edit_password;
+bool g_delete_mode = false;
 
 // Touch calibration: display = [a b; d e] * raw + [c; f]
 float g_cal[6] = {1, 0, 0, 0, 1, 0};
@@ -383,16 +415,19 @@ int add_char_row(const char* chars, int y, int key_w, int key_h) {
 void build_layout() {
   g_key_count = 0;
   const int w = M5.Display.width();
-  if (g_mode == Mode::kPassword && g_vault_unlocked) {
-    int y = 120;
+  if (g_mode == Mode::kPassword && g_vault_unlocked &&
+      g_entry_edit == EntryEdit::kNone) {
+    int y = 110;
     for (int i = 0; i < g_entry_count; ++i) {
-      add_key(g_entries[i].name.c_str(), 0, 83, y, 300, 62);
-      y += 70;
+      add_key(g_entries[i].name.c_str(), 0, 83, y, 300, 52);
+      y += 58;
     }
-    add_key("Lock", 0, 183, y, 100, 62);
+    add_key("+ Add", 0, 83, y, 96, 52);
+    add_key(g_delete_mode ? "Del: ON" : "Del", 0, 185, y, 96, 52);
+    add_key("Lock", 0, 287, y, 96, 52);
     return;
   }
-  if (g_mode == Mode::kPassword) {
+  if (g_mode == Mode::kPassword && g_entry_edit == EntryEdit::kNone) {
     // PIN pad: 1-9, CLR 0 BS, ENT
     const char* rows[] = {"123", "456", "789"};
     int y = 150;
@@ -627,8 +662,14 @@ void draw() {
                (g_lockout_until_ms - millis() + 999) / 1000);
       text = buf;
       M5.Display.setTextColor(TFT_RED, TFT_BLACK);
+    } else if (g_entry_edit == EntryEdit::kName) {
+      text = "Name: " + g_edit_name;
+    } else if (g_entry_edit == EntryEdit::kPassword) {
+      text = "Password: ";
+      for (size_t i = 0; i < g_edit_password.length(); ++i) text += "*";
     } else if (g_vault_unlocked && g_pin_change == PinChange::kNone) {
-      text = "Tap entry to send";
+      text = g_delete_mode ? "Tap entry to delete" : "Tap entry to send";
+      if (g_delete_mode) M5.Display.setTextColor(TFT_RED, TFT_BLACK);
     } else if (g_pin.isEmpty()) {
       if (g_pin_change == PinChange::kCurrent) {
         text = "Current PIN";
@@ -675,6 +716,8 @@ void handle_tap(int16_t x, int16_t y) {
       g_pin = "";
       if (g_vault_unlocked) vault_lock();
       g_pin_change = PinChange::kNone;
+      g_entry_edit = EntryEdit::kNone;
+      g_delete_mode = false;
       g_repeat_char = 0;
       DBG("mode=%d", static_cast<int>(g_mode));
       vibrate();
@@ -689,10 +732,70 @@ void handle_tap(int16_t x, int16_t y) {
       draw_key(i, true);
       vibrate();
       DBG("tap key='%s' at (%d,%d)", k.label, x, y);
-      if (g_mode == Mode::kPassword) {
+      if (g_mode == Mode::kPassword && g_entry_edit != EntryEdit::kNone) {
+        String& buf =
+            g_entry_edit == EntryEdit::kName ? g_edit_name : g_edit_password;
+        if (strcmp(k.label, "SH") == 0) {
+          g_shift = !g_shift;
+        } else if (strcmp(k.label, "123") == 0 ||
+                   strcmp(k.label, "abc") == 0) {
+          g_layer = g_layer == Layer::kAlpha ? Layer::kSymbol : Layer::kAlpha;
+        } else if (k.output == '\b') {
+          if (!buf.isEmpty()) buf.remove(buf.length() - 1);
+        } else if (k.output == '\n') {
+          if (g_entry_edit == EntryEdit::kName) {
+            if (!g_edit_name.isEmpty()) {
+              g_entry_edit = EntryEdit::kPassword;
+              DBG("entry name set, entering password");
+            }
+          } else {
+            if (!g_edit_password.isEmpty() && g_entry_count < 8) {
+              g_entries[g_entry_count].name = g_edit_name;
+              g_entries[g_entry_count].password = g_edit_password;
+              ++g_entry_count;
+              if (!vault_save_entries()) --g_entry_count;
+              DBG("entry added");
+            }
+            g_entry_edit = EntryEdit::kNone;
+            g_edit_name = "";
+            g_edit_password = "";
+          }
+        } else if (k.output != 0) {
+          if (buf.length() < 64) buf += k.output;
+          if (g_shift && g_layer == Layer::kAlpha) g_shift = false;
+        }
+        draw();
+      } else if (g_mode == Mode::kPassword) {
         if (g_vault_unlocked) {
           if (strcmp(k.label, "Lock") == 0) {
+            g_delete_mode = false;
             vault_lock();
+          } else if (strcmp(k.label, "+ Add") == 0) {
+            if (g_entry_count < 8) {
+              g_delete_mode = false;
+              g_entry_edit = EntryEdit::kName;
+              g_edit_name = "";
+              g_edit_password = "";
+              DBG("adding entry");
+            } else {
+              DBG("entry limit reached");
+            }
+          } else if (strncmp(k.label, "Del", 3) == 0) {
+            g_delete_mode = !g_delete_mode;
+            DBG("delete mode=%d", g_delete_mode);
+          } else if (g_delete_mode) {
+            for (int e = 0; e < g_entry_count; ++e) {
+              if (g_entries[e].name == k.label) {
+                DBG("deleting entry '%s'", k.label);
+                for (int j = e; j + 1 < g_entry_count; ++j) {
+                  g_entries[j] = g_entries[j + 1];
+                }
+                --g_entry_count;
+                vault_save_entries();
+                break;
+              }
+            }
+            g_delete_mode = false;
           } else {
             for (int e = 0; e < g_entry_count; ++e) {
               if (g_entries[e].name == k.label) {
@@ -752,6 +855,8 @@ void handle_tap(int16_t x, int16_t y) {
               DBG("current PIN verified, enter new PIN");
             } else {
               g_pin_change = PinChange::kNone;
+      g_entry_edit = EntryEdit::kNone;
+      g_delete_mode = false;
             }
           } else {
             if (vault_change_pin(g_pin)) {
@@ -759,6 +864,8 @@ void handle_tap(int16_t x, int16_t y) {
             }
             vault_lock();
             g_pin_change = PinChange::kNone;
+      g_entry_edit = EntryEdit::kNone;
+      g_delete_mode = false;
           }
           g_pin = "";
         }
