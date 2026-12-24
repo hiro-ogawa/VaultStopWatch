@@ -12,6 +12,7 @@
 #include <NimBLEDevice.h>
 #include <Preferences.h>
 #include <esp_partition.h>
+#include <nvs_flash.h>
 #include <Wire.h>
 #include <algorithm>
 #include <cmath>
@@ -306,20 +307,32 @@ void vault_erase() {
   vault_lock();
   // Preferences::clear() only marks entries erased in the NVS log;
   // the old ciphertext stays in flash pages until garbage collection.
-  // Erase the whole NVS partition instead. This also removes
-  // settings, touch calibration, and BLE bonds.
+  // Erase the whole NVS partition, then restore settings from RAM.
+  // BLE bonds cannot be backed up through the NimBLE API, so
+  // re-pairing is needed after erasing.
   const esp_partition_t* nvs = esp_partition_find_first(
       ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, nullptr);
-  if (nvs != nullptr &&
-      esp_partition_erase_range(nvs, 0, nvs->size) == ESP_OK) {
-    DBG("vault erased (NVS partition erased; restart recommended)");
-  } else {
+  if (nvs == nullptr ||
+      esp_partition_erase_range(nvs, 0, nvs->size) != ESP_OK) {
     Preferences prefs;
     prefs.begin("vsw-vault", false);
     prefs.clear();
     prefs.end();
     DBG("vault erased (fallback: namespace clear only)");
+    return;
   }
+  nvs_flash_init();
+  g_prefs.end();
+  g_prefs.begin("vsw-kb", false);
+  g_prefs.putBool("vibration", g_vibration_enabled);
+  g_prefs.putBool("repeat", g_repeat_enabled);
+  for (int i = 0; i < 6; ++i) {
+    char key[8];
+    snprintf(key, sizeof(key), "cal%d", i);
+    g_prefs.putFloat(key, g_cal[i]);
+  }
+  DBG("vault erased (NVS partition erased, settings restored; "
+      "BLE re-pairing needed)");
 }
 
 bool vault_save_entries() {
