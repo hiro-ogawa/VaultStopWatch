@@ -145,7 +145,13 @@ void loop() {
       text += (c >= 32 && c < 127) ? c : '.';
     }
     g_last_received = text;
-    Serial.printf("received %d bytes: %s\n", nr, text.c_str());
+    Serial.printf("received %d bytes (protocol %d): %s\n", nr,
+                  static_cast<int>(g_ggwave.rxProtocolId()), text.c_str());
+    Serial.print("hex:");
+    for (int i = 0; i < nr; ++i) {
+      Serial.printf(" %02x", result.data()[i]);
+    }
+    Serial.println();
     M5.Power.setVibration(160);
     delay(60);
     M5.Power.setVibration(0);
