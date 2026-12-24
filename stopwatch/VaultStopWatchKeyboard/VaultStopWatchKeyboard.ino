@@ -13,6 +13,8 @@
 #include <Preferences.h>
 #include <esp_partition.h>
 #include <nvs_flash.h>
+#include <nvs.h>
+#include <vector>
 #include <Wire.h>
 #include <algorithm>
 #include <cmath>
@@ -303,13 +305,59 @@ void vault_lock() {
   DBG("vault locked");
 }
 
+struct NvsBlobBackup {
+  char key[16];
+  std::vector<uint8_t> value;
+};
+
+// Back up all blob entries of an NVS namespace (used for the NimBLE
+// bond store, which has no export API but keeps plain blobs in the
+// "nimble_bond" namespace).
+std::vector<NvsBlobBackup> backup_nvs_namespace(const char* ns) {
+  std::vector<NvsBlobBackup> out;
+  nvs_handle_t handle;
+  if (nvs_open(ns, NVS_READONLY, &handle) != ESP_OK) return out;
+  nvs_iterator_t it = nullptr;
+  esp_err_t err = nvs_entry_find(NVS_DEFAULT_PART_NAME, ns, NVS_TYPE_BLOB, &it);
+  while (err == ESP_OK && it != nullptr) {
+    nvs_entry_info_t info;
+    nvs_entry_info(it, &info);
+    size_t len = 0;
+    if (nvs_get_blob(handle, info.key, nullptr, &len) == ESP_OK && len > 0) {
+      NvsBlobBackup entry;
+      strncpy(entry.key, info.key, sizeof(entry.key) - 1);
+      entry.key[sizeof(entry.key) - 1] = '\0';
+      entry.value.resize(len);
+      if (nvs_get_blob(handle, info.key, entry.value.data(), &len) ==
+          ESP_OK) {
+        out.push_back(std::move(entry));
+      }
+    }
+    err = nvs_entry_next(&it);
+  }
+  nvs_close(handle);
+  return out;
+}
+
+void restore_nvs_namespace(const char* ns,
+                           const std::vector<NvsBlobBackup>& backup) {
+  nvs_handle_t handle;
+  if (nvs_open(ns, NVS_READWRITE, &handle) != ESP_OK) return;
+  for (const auto& entry : backup) {
+    nvs_set_blob(handle, entry.key, entry.value.data(), entry.value.size());
+  }
+  nvs_commit(handle);
+  nvs_close(handle);
+}
+
 void vault_erase() {
   vault_lock();
   // Preferences::clear() only marks entries erased in the NVS log;
   // the old ciphertext stays in flash pages until garbage collection.
-  // Erase the whole NVS partition, then restore settings from RAM.
-  // BLE bonds cannot be backed up through the NimBLE API, so
-  // re-pairing is needed after erasing.
+  // Erase the whole NVS partition, then restore settings and BLE
+  // bonds from RAM backups.
+  const auto bonds = backup_nvs_namespace("nimble_bond");
+  DBG("backed up %u bond records", static_cast<unsigned>(bonds.size()));
   const esp_partition_t* nvs = esp_partition_find_first(
       ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, nullptr);
   if (nvs == nullptr ||
@@ -322,6 +370,7 @@ void vault_erase() {
     return;
   }
   nvs_flash_init();
+  restore_nvs_namespace("nimble_bond", bonds);
   g_prefs.end();
   g_prefs.begin("vsw-kb", false);
   g_prefs.putBool("vibration", g_vibration_enabled);
@@ -331,8 +380,7 @@ void vault_erase() {
     snprintf(key, sizeof(key), "cal%d", i);
     g_prefs.putFloat(key, g_cal[i]);
   }
-  DBG("vault erased (NVS partition erased, settings restored; "
-      "BLE re-pairing needed)");
+  DBG("vault erased (NVS partition erased, settings and bonds restored)");
 }
 
 bool vault_save_entries() {
