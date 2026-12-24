@@ -1,17 +1,15 @@
 // VaultStopWatch StopWatch keyboard
 //
 // Small touch keyboard on the StopWatch round display.
-// Sends keystrokes over BLE HID (to the AtomS3R adapter) and, when a USB
-// cable is connected, over USB HID as well.
+// Sends keystrokes over BLE HID (to the AtomS3R adapter).
+// USB HID output is disabled for now; the USB port is only for
+// flashing / Serial logs.
 //
-// Board: M5StopWatch. For USB HID output set USB Mode to
-// "USB-OTG (TinyUSB)"; USB CDC On Boot Enabled keeps Serial logs.
+// Board: M5StopWatch.
 
 #include <Arduino.h>
 #include <M5Unified.h>
 #include <NimBLEDevice.h>
-#include <USB.h>
-#include <USBHIDKeyboard.h>
 #include <Wire.h>
 
 namespace {
@@ -28,7 +26,6 @@ const uint8_t kReportMap[] = {
 
 NimBLECharacteristic* g_input_report = nullptr;
 bool g_ble_connected = false;
-USBHIDKeyboard g_usb_keyboard;
 
 class ServerCallbacks : public NimBLEServerCallbacks {
   void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) override {
@@ -109,13 +106,6 @@ void send_report(uint8_t modifier, uint8_t keycode) {
     g_input_report->setValue(release, sizeof(release));
     g_input_report->notify();
   }
-  KeyReport usb_report = {};
-  usb_report.modifiers = modifier;
-  usb_report.keys[0] = keycode;
-  g_usb_keyboard.sendReport(&usb_report);
-  delay(20);
-  KeyReport empty = {};
-  g_usb_keyboard.sendReport(&empty);
 }
 
 void send_char(char c) {
@@ -203,6 +193,26 @@ void build_layout() {
   add_key("ENT", '\n', 338, y, 72, key_h);
 }
 
+int g_pressed_key = -1;
+uint32_t g_vibration_off_ms = 0;
+
+void draw_key(int i, bool pressed) {
+  const Key& k = g_keys[i];
+  const bool active_shift = g_shift && strcmp(k.label, "SH") == 0;
+  const uint32_t bg =
+      pressed ? TFT_ORANGE : (active_shift ? TFT_DARKGREEN : TFT_DARKGREY);
+  M5.Display.fillRoundRect(k.x + 2, k.y + 2, k.w - 4, k.h - 4, 8, bg);
+  M5.Display.setTextDatum(middle_center);
+  M5.Display.setTextColor(TFT_WHITE, bg);
+  M5.Display.setTextSize(strlen(k.label) > 2 ? 2 : 3);
+  M5.Display.drawString(k.label, k.x + k.w / 2, k.y + k.h / 2);
+}
+
+void vibrate() {
+  M5.Power.setVibration(160);
+  g_vibration_off_ms = millis() + 40;
+}
+
 void draw() {
   build_layout();
   M5.Display.fillScreen(TFT_BLACK);
@@ -213,15 +223,7 @@ void draw() {
   M5.Display.drawString(g_ble_connected ? "BLE Connected" : "BLE ---",
                         M5.Display.width() / 2, 44);
   for (int i = 0; i < g_key_count; ++i) {
-    const Key& k = g_keys[i];
-    const bool active_shift =
-        g_shift && strcmp(k.label, "SH") == 0;
-    M5.Display.fillRoundRect(k.x + 2, k.y + 2, k.w - 4, k.h - 4, 8,
-                             active_shift ? TFT_DARKGREEN : TFT_DARKGREY);
-    M5.Display.setTextColor(TFT_WHITE,
-                            active_shift ? TFT_DARKGREEN : TFT_DARKGREY);
-    M5.Display.setTextSize(strlen(k.label) > 2 ? 2 : 3);
-    M5.Display.drawString(k.label, k.x + k.w / 2, k.y + k.h / 2);
+    draw_key(i, i == g_pressed_key);
   }
 }
 
@@ -229,6 +231,9 @@ void handle_tap(int16_t x, int16_t y) {
   for (int i = 0; i < g_key_count; ++i) {
     const Key& k = g_keys[i];
     if (x >= k.x && x < k.x + k.w && y >= k.y && y < k.y + k.h) {
+      g_pressed_key = i;
+      draw_key(i, true);
+      vibrate();
       if (strcmp(k.label, "SH") == 0) {
         g_shift = !g_shift;
         draw();
@@ -267,9 +272,6 @@ void setup() {
   auto cfg = M5.config();
   M5.begin(cfg);
   Serial.begin(115200);
-
-  g_usb_keyboard.begin();
-  USB.begin();
 
   NimBLEDevice::init("VaultStopWatch");
   NimBLEDevice::setSecurityAuth(true, false, true);
@@ -331,14 +333,27 @@ void loop() {
     was_connected = g_ble_connected;
     draw();
   }
+  if (g_vibration_off_ms != 0 && millis() >= g_vibration_off_ms) {
+    M5.Power.setVibration(0);
+    g_vibration_off_ms = 0;
+  }
   auto touch = M5.Touch.getDetail();
   if (touch.wasPressed()) {
     handle_tap(touch.x, touch.y);
   }
+  if (touch.wasReleased() && g_pressed_key >= 0) {
+    const int released = g_pressed_key;
+    g_pressed_key = -1;
+    if (released < g_key_count) {
+      draw_key(released, false);
+    }
+  }
   if (M5.BtnA.wasPressed()) {
+    vibrate();
     send_char('\b');
   }
   if (M5.BtnB.wasPressed()) {
+    vibrate();
     send_char('\n');
   }
   delay(10);
