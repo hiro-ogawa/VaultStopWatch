@@ -12,7 +12,7 @@
 </head>
 <body>
 <h1>VaultStopWatch sender test</h1>
-<p>Fixed-length 16 bytes, no DSS. Phone volume max, close to the StopWatch mic.</p>
+<p>Fixed-length 16 bytes, DSS on. Phone volume max, close to the StopWatch mic.</p>
 <label>Text (16 chars):<br>
   <input id="text" value="deadbeefdeadbeef" maxlength="16" size="20">
 </label><br>
@@ -41,7 +41,7 @@ ggwave_factory().then((g) => {
   const params = ggwave.getDefaultParameters();
   params.payloadLength = 16;
   params.sampleFormatOut = ggwave.SampleFormat.GGWAVE_SAMPLE_FORMAT_F32;
-  params.operatingMode = ggwave.GGWAVE_OPERATING_MODE_TX;
+  params.operatingMode = ggwave.GGWAVE_OPERATING_MODE_TX | ggwave.GGWAVE_OPERATING_MODE_USE_DSS;
   instance = ggwave.init(params);
   document.getElementById('send').disabled = false;
   document.getElementById('status').textContent = 'Ready';

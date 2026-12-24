@@ -16,7 +16,7 @@
 namespace {
 
 int g_sample_rate = 48000;
-bool g_use_dss = false;  // Waver sends without DSS by default
+bool g_use_dss = true;
 constexpr int kSamplesPerFrame = 1024;
 constexpr int kPayloadLength = 16;
 
