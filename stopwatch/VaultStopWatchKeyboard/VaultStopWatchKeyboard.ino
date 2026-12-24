@@ -136,7 +136,7 @@ void send_char(char c) {
 
 
 // ------------------------------------------------------------------ Vault
-// Prototype vault (no phone yet): 6-digit PIN -> PBKDF2 -> KEK wraps a
+// Prototype vault (no phone yet): PIN (4-12 digits) -> PBKDF2 -> KEK wraps a
 // random master key (MK); entries are AES-GCM encrypted with MK.
 // Stored in NVS namespace "vsw-vault". Dummy entries only for now:
 // a short PIN alone does not resist offline brute force after flash
@@ -635,7 +635,7 @@ void draw() {
       } else if (g_pin_change == PinChange::kNew) {
         text = "New PIN";
       } else {
-        text = vault_exists() ? "Enter PIN" : "Set 6-digit PIN";
+        text = vault_exists() ? "Enter PIN" : "Set PIN (4-12)";
       }
     } else {
       // Dots, with the last digit shown briefly after entry.
@@ -707,7 +707,7 @@ void handle_tap(int16_t x, int16_t y) {
           }
         } else if (strlen(k.label) == 1 && k.label[0] >= '0' &&
                    k.label[0] <= '9') {
-          if (g_pin.length() < 6) {
+          if (g_pin.length() < 12) {
             g_pin += k.label[0];
             g_pin_last_digit_ms = millis();
           }
@@ -718,8 +718,8 @@ void handle_tap(int16_t x, int16_t y) {
         } else if (strcmp(k.label, "ENT") == 0) {
           if (millis() < g_lockout_until_ms) {
             DBG("locked out, %lu ms left", g_lockout_until_ms - millis());
-          } else if (g_pin.length() != 6) {
-            DBG("PIN must be 6 digits (got %u)", g_pin.length());
+          } else if (g_pin.length() < 4) {
+            DBG("PIN must be at least 4 digits (got %u)", g_pin.length());
           } else if (!vault_exists()) {
             if (vault_create(g_pin)) {
               vault_unlock(g_pin);
@@ -733,7 +733,7 @@ void handle_tap(int16_t x, int16_t y) {
       } else if (g_mode == Mode::kSettings &&
                  g_pin_change != PinChange::kNone) {
         if (strlen(k.label) == 1 && k.label[0] >= '0' && k.label[0] <= '9') {
-          if (g_pin.length() < 6) {
+          if (g_pin.length() < 12) {
             g_pin += k.label[0];
             g_pin_last_digit_ms = millis();
           }
@@ -742,8 +742,8 @@ void handle_tap(int16_t x, int16_t y) {
         } else if (strcmp(k.label, "BS") == 0) {
           if (!g_pin.isEmpty()) g_pin.remove(g_pin.length() - 1);
         } else if (strcmp(k.label, "ENT") == 0) {
-          if (g_pin.length() != 6) {
-            DBG("PIN must be 6 digits (got %u)", g_pin.length());
+          if (g_pin.length() < 4) {
+            DBG("PIN must be at least 4 digits (got %u)", g_pin.length());
           } else if (g_pin_change == PinChange::kCurrent) {
             if (vault_unlock(g_pin)) {
               g_pin_change = PinChange::kNew;
