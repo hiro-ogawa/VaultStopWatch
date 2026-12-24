@@ -473,6 +473,9 @@ void build_layout() {
 }
 
 int g_pressed_key = -1;
+int16_t g_touch_marker_x = -1;
+int16_t g_touch_marker_y = -1;
+uint32_t g_touch_marker_until_ms = 0;
 uint32_t g_vibration_off_ms = 0;
 char g_repeat_char = 0;        // character being held for key repeat
 uint32_t g_repeat_next_ms = 0; // when the next repeat fires
@@ -547,6 +550,19 @@ void draw() {
   }
   for (int i = 0; i < g_key_count; ++i) {
     draw_key(i, i == g_pressed_key);
+  }
+  // Touch position marker (for checking touch/display alignment)
+  if (g_touch_marker_x >= 0 && millis() < g_touch_marker_until_ms) {
+    M5.Display.drawCircle(g_touch_marker_x, g_touch_marker_y, 14, TFT_RED);
+    M5.Display.drawLine(g_touch_marker_x - 20, g_touch_marker_y,
+                        g_touch_marker_x + 20, g_touch_marker_y, TFT_RED);
+    M5.Display.drawLine(g_touch_marker_x, g_touch_marker_y - 20,
+                        g_touch_marker_x, g_touch_marker_y + 20, TFT_RED);
+    char buf[24];
+    snprintf(buf, sizeof(buf), "%d,%d", g_touch_marker_x, g_touch_marker_y);
+    M5.Display.setTextColor(TFT_RED, TFT_BLACK);
+    M5.Display.setTextSize(2);
+    M5.Display.drawString(buf, M5.Display.width() / 2, 100);
   }
 }
 
@@ -796,8 +812,21 @@ void loop() {
   }
   auto touch = M5.Touch.getDetail();
   if (touch.wasPressed()) {
+    g_touch_marker_x = touch.x;
+    g_touch_marker_y = touch.y;
+    g_touch_marker_until_ms = millis() + 800;
+    DBG("touch raw (%d,%d)", touch.x, touch.y);
     handle_tap(touch.x, touch.y);
+    draw();
   }
+  static bool marker_shown = false;
+  const bool marker_active =
+      g_touch_marker_x >= 0 && millis() < g_touch_marker_until_ms;
+  if (marker_shown && !marker_active) {
+    g_touch_marker_x = -1;
+    draw();
+  }
+  marker_shown = marker_active;
   if (touch.isPressed() && g_repeat_enabled && g_repeat_char != 0 &&
       millis() >= g_repeat_next_ms) {
     send_char(g_repeat_char);
