@@ -174,6 +174,9 @@ bool aes_gcm_decrypt(const uint8_t key[32], const uint8_t* in, size_t in_len,
 }
 
 void derive_kek(const String& pin, const uint8_t salt[16], uint8_t kek[32]) {
+  // PBKDF2 blocks the loop, so stop any key-press vibration first;
+  // otherwise it would keep running until derivation finishes.
+  M5.Power.setVibration(0);
   const uint32_t start = millis();
   mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256,
                                 reinterpret_cast<const uint8_t*>(pin.c_str()),
