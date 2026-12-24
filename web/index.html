@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VaultStopWatch sender test</title>
+<style>
+  body { font-family: sans-serif; margin: 2em; }
+  input, select, button { font-size: 1.2em; margin: 0.3em 0; }
+  button { padding: 0.5em 2em; }
+</style>
+</head>
+<body>
+<h1>VaultStopWatch sender test</h1>
+<p>Fixed-length 16 bytes, no DSS. Phone volume max, close to the StopWatch mic.</p>
+<label>Text (16 chars):<br>
+  <input id="text" value="deadbeefdeadbeef" maxlength="16" size="20">
+</label><br>
+<label>Protocol:<br>
+  <select id="protocol">
+    <option value="GGWAVE_PROTOCOL_ULTRASOUND_NORMAL" selected>[U] Normal</option>
+    <option value="GGWAVE_PROTOCOL_ULTRASOUND_FAST">[U] Fast</option>
+    <option value="GGWAVE_PROTOCOL_ULTRASOUND_FASTEST">[U] Fastest</option>
+    <option value="GGWAVE_PROTOCOL_AUDIBLE_NORMAL">Audible Normal</option>
+  </select>
+</label><br>
+<label>Volume: <span id="volval">50</span><br>
+  <input id="volume" type="range" min="1" max="100" value="50">
+</label><br>
+<button id="send" disabled>Send</button>
+<p id="status">Loading ggwave...</p>
+
+<script src="ggwave.js"></script>
+<script>
+let ggwave = null;
+let instance = null;
+let audioCtx = null;
+
+ggwave_factory().then((g) => {
+  ggwave = g;
+  const params = ggwave.getDefaultParameters();
+  params.payloadLength = 16;
+  params.sampleFormatOut = ggwave.SampleFormat.GGWAVE_SAMPLE_FORMAT_F32;
+  params.operatingMode = ggwave.GGWAVE_OPERATING_MODE_TX;
+  instance = ggwave.init(params);
+  document.getElementById('send').disabled = false;
+  document.getElementById('status').textContent = 'Ready';
+});
+
+document.getElementById('volume').addEventListener('input', (e) => {
+  document.getElementById('volval').textContent = e.target.value;
+});
+
+document.getElementById('send').addEventListener('click', async () => {
+  const text = document.getElementById('text').value.padEnd(16, ' ').slice(0, 16);
+  const protocol = ggwave.ProtocolId[document.getElementById('protocol').value];
+  const volume = parseInt(document.getElementById('volume').value, 10);
+  const waveform = ggwave.encode(instance, text, protocol, volume);
+  const samples = new Float32Array(waveform.buffer, waveform.byteOffset,
+                                   waveform.byteLength / 4);
+
+  if (!audioCtx) audioCtx = new AudioContext({ sampleRate: 48000 });
+  await audioCtx.resume();
+  const buffer = audioCtx.createBuffer(1, samples.length, 48000);
+  buffer.copyToChannel(samples, 0);
+  const source = audioCtx.createBufferSource();
+  source.buffer = buffer;
+  source.connect(audioCtx.destination);
+  const status = document.getElementById('status');
+  status.textContent = 'Sending "' + text + '" (' +
+      (samples.length / 48000).toFixed(1) + 's)...';
+  source.onended = () => { status.textContent = 'Sent'; };
+  source.start();
+});
+</script>
+</body>
+</html>
