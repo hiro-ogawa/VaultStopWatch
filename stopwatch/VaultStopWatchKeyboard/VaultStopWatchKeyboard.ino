@@ -488,7 +488,7 @@ void build_layout() {
     return;
   }
   const int key_h = 62;
-  int y = 92;
+  int y = g_entry_edit != EntryEdit::kNone ? 140 : 92;
   if (g_layer == Layer::kAlpha) {
     y = add_char_row("qwertyuiop", y, 42, key_h);
     y = add_char_row("asdfghjkl", y, 42, key_h);
