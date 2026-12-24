@@ -782,6 +782,7 @@ void setup() {
   advertising->start();
 
   draw();
+  DBG("display %dx%d", M5.Display.width(), M5.Display.height());
   DBG("ready: advertising as VaultStopWatch");
 }
 
@@ -816,7 +817,11 @@ void loop() {
     g_touch_marker_y = touch.y;
     g_touch_marker_until_ms = millis() + 800;
     DBG("touch raw (%d,%d)", touch.x, touch.y);
-    handle_tap(touch.x, touch.y);
+    // Touch coordinates can exceed the display size near the edges;
+    // clamp before hit-testing.
+    const int16_t tx = constrain(touch.x, 0, M5.Display.width() - 1);
+    const int16_t ty = constrain(touch.y, 0, M5.Display.height() - 1);
+    handle_tap(tx, ty);
     draw();
   }
   static bool marker_shown = false;
