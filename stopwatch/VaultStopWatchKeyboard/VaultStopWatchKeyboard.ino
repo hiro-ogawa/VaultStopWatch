@@ -294,6 +294,25 @@ void vault_erase() {
   DBG("vault erased");
 }
 
+// Re-wrap the master key with a new PIN. Requires the vault to be
+// unlocked (master key in RAM).
+bool vault_change_pin(const String& new_pin) {
+  if (!g_vault_unlocked) return false;
+  uint8_t salt[16];
+  esp_fill_random(salt, sizeof(salt));
+  uint8_t kek[32];
+  derive_kek(new_pin, salt, kek);
+  uint8_t wrapped[12 + 32 + 16];
+  if (!aes_gcm_encrypt(kek, g_master_key, 32, wrapped)) return false;
+  Preferences prefs;
+  prefs.begin("vsw-vault", false);
+  prefs.putBytes("salt", salt, sizeof(salt));
+  prefs.putBytes("wrapped_mk", wrapped, sizeof(wrapped));
+  prefs.end();
+  DBG("PIN changed");
+  return true;
+}
+
 // ------------------------------------------------------------------- UI
 enum class Layer { kAlpha, kSymbol };
 Layer g_layer = Layer::kAlpha;
@@ -305,7 +324,10 @@ Mode g_mode = Mode::kKeyboard;
 Preferences g_prefs;
 bool g_vibration_enabled = true;
 bool g_repeat_enabled = true;
-String g_pin;  // password-mode PIN entry (vault not implemented yet)
+String g_pin;  // PIN entry buffer
+uint32_t g_pin_last_digit_ms = 0;  // for briefly showing the last digit
+enum class PinChange { kNone, kCurrent, kNew };
+PinChange g_pin_change = PinChange::kNone;
 
 struct Key {
   const char* label;
@@ -378,6 +400,28 @@ void build_layout() {
     add_key("ENT", 0, 183, y, 100, 62);
     return;
   }
+  if (g_mode == Mode::kSettings && g_pin_change != PinChange::kNone) {
+    const char* rows[] = {"123", "456", "789"};
+    int y = 150;
+    for (const char* row : rows) {
+      int x = 83;
+      for (int i = 0; i < 3; ++i) {
+        static char labels[9][2];
+        const int idx = (y - 150) / 62 * 3 + i;
+        labels[idx][0] = row[i];
+        labels[idx][1] = '\0';
+        add_key(labels[idx], 0, x, y, 100, 62);
+        x += 100;
+      }
+      y += 62;
+    }
+    add_key("CLR", 0, 83, y, 100, 62);
+    add_key("0", 0, 183, y, 100, 62);
+    add_key("BS", 0, 283, y, 100, 62);
+    y += 62;
+    add_key("ENT", 0, 183, y, 100, 62);
+    return;
+  }
   if (g_mode == Mode::kSettings) {
     static char vib_label[24];
     static char rep_label[24];
@@ -387,8 +431,9 @@ void build_layout() {
              g_repeat_enabled ? "ON" : "OFF");
     add_key(vib_label, 0, 83, 150, 300, 62);
     add_key(rep_label, 0, 83, 222, 300, 62);
-    add_key("Erase BLE bond", 0, 83, 294, 300, 62);
-    add_key("Erase vault", 0, 83, 366, 300, 62);
+    add_key("Change PIN", 0, 83, 294, 300, 62);
+    add_key("Erase BLE bond", 0, 83, 366, 300, 62);
+    add_key("Erase vault", 0, 83, 438, 300, 62);
     return;
   }
   const int key_h = 62;
@@ -466,17 +511,36 @@ void draw() {
   // BLE status dot
   M5.Display.fillCircle(M5.Display.width() / 2, 84, 6,
                         g_ble_connected ? TFT_GREEN : TFT_DARKGREY);
-  if (g_mode == Mode::kPassword) {
+  if (g_mode == Mode::kPassword || g_pin_change != PinChange::kNone) {
     M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
     M5.Display.setTextSize(2);
-    String dots;
-    for (size_t i = 0; i < g_pin.length(); ++i) dots += "*";
-    M5.Display.drawString(
-        g_vault_unlocked ? "Tap entry to send"
-                         : (g_pin.isEmpty()
-                                ? (vault_exists() ? "Enter PIN" : "Set 6-digit PIN")
-                                : dots.c_str()),
-                          M5.Display.width() / 2, 118);
+    String text;
+    if (millis() < g_lockout_until_ms) {
+      char buf[32];
+      snprintf(buf, sizeof(buf), "Locked out %lus",
+               (g_lockout_until_ms - millis() + 999) / 1000);
+      text = buf;
+      M5.Display.setTextColor(TFT_RED, TFT_BLACK);
+    } else if (g_vault_unlocked && g_pin_change == PinChange::kNone) {
+      text = "Tap entry to send";
+    } else if (g_pin.isEmpty()) {
+      if (g_pin_change == PinChange::kCurrent) {
+        text = "Current PIN";
+      } else if (g_pin_change == PinChange::kNew) {
+        text = "New PIN";
+      } else {
+        text = vault_exists() ? "Enter PIN" : "Set 6-digit PIN";
+      }
+    } else {
+      // Dots, with the last digit shown briefly after entry.
+      for (size_t i = 0; i + 1 < g_pin.length(); ++i) text += "*";
+      if (millis() - g_pin_last_digit_ms < 800) {
+        text += g_pin[g_pin.length() - 1];
+      } else {
+        text += "*";
+      }
+    }
+    M5.Display.drawString(text.c_str(), M5.Display.width() / 2, 118);
   }
   for (int i = 0; i < g_key_count; ++i) {
     draw_key(i, i == g_pressed_key);
@@ -491,6 +555,7 @@ void handle_tap(int16_t x, int16_t y) {
       g_mode = next;
       g_pin = "";
       if (g_vault_unlocked) vault_lock();
+      g_pin_change = PinChange::kNone;
       g_repeat_char = 0;
       DBG("mode=%d", static_cast<int>(g_mode));
       vibrate();
@@ -523,7 +588,10 @@ void handle_tap(int16_t x, int16_t y) {
           }
         } else if (strlen(k.label) == 1 && k.label[0] >= '0' &&
                    k.label[0] <= '9') {
-          if (g_pin.length() < 6) g_pin += k.label[0];
+          if (g_pin.length() < 6) {
+            g_pin += k.label[0];
+            g_pin_last_digit_ms = millis();
+          }
         } else if (strcmp(k.label, "CLR") == 0) {
           g_pin = "";
         } else if (strcmp(k.label, "BS") == 0) {
@@ -543,8 +611,47 @@ void handle_tap(int16_t x, int16_t y) {
           g_pin = "";
         }
         draw();
+      } else if (g_mode == Mode::kSettings &&
+                 g_pin_change != PinChange::kNone) {
+        if (strlen(k.label) == 1 && k.label[0] >= '0' && k.label[0] <= '9') {
+          if (g_pin.length() < 6) {
+            g_pin += k.label[0];
+            g_pin_last_digit_ms = millis();
+          }
+        } else if (strcmp(k.label, "CLR") == 0) {
+          g_pin = "";
+        } else if (strcmp(k.label, "BS") == 0) {
+          if (!g_pin.isEmpty()) g_pin.remove(g_pin.length() - 1);
+        } else if (strcmp(k.label, "ENT") == 0) {
+          if (g_pin.length() != 6) {
+            DBG("PIN must be 6 digits (got %u)", g_pin.length());
+          } else if (g_pin_change == PinChange::kCurrent) {
+            if (vault_unlock(g_pin)) {
+              g_pin_change = PinChange::kNew;
+              DBG("current PIN verified, enter new PIN");
+            } else {
+              g_pin_change = PinChange::kNone;
+            }
+          } else {
+            if (vault_change_pin(g_pin)) {
+              DBG("PIN change complete");
+            }
+            vault_lock();
+            g_pin_change = PinChange::kNone;
+          }
+          g_pin = "";
+        }
+        draw();
       } else if (g_mode == Mode::kSettings) {
-        if (strncmp(k.label, "Vibration", 9) == 0) {
+        if (strcmp(k.label, "Change PIN") == 0) {
+          if (vault_exists()) {
+            g_pin_change = PinChange::kCurrent;
+            g_pin = "";
+            DBG("PIN change started");
+          } else {
+            DBG("no vault yet, set PIN in PW mode first");
+          }
+        } else if (strncmp(k.label, "Vibration", 9) == 0) {
           g_vibration_enabled = !g_vibration_enabled;
           g_prefs.putBool("vibration", g_vibration_enabled);
           DBG("vibration=%d", g_vibration_enabled);
@@ -661,6 +768,20 @@ void setup() {
 
 void loop() {
   M5.update();
+  // Redraw once a second while locked out (countdown), and when the
+  // briefly-shown last PIN digit expires.
+  static uint32_t last_redraw_second = 0;
+  static bool pin_digit_shown = false;
+  const bool digit_shown =
+      !g_pin.isEmpty() && millis() - g_pin_last_digit_ms < 800;
+  if (millis() < g_lockout_until_ms &&
+      millis() / 1000 != last_redraw_second) {
+    last_redraw_second = millis() / 1000;
+    draw();
+  } else if (pin_digit_shown && !digit_shown) {
+    draw();
+  }
+  pin_digit_shown = digit_shown;
   static bool was_connected = false;
   if (g_ble_connected != was_connected) {
     was_connected = g_ble_connected;
