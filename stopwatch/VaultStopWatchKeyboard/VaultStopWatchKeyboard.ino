@@ -144,7 +144,7 @@ void send_char(char c) {
 constexpr int kPbkdf2Iterations = 10000;  // ~0.6s on device; see notes
 bool g_vault_unlocked = false;
 uint8_t g_master_key[32] = {0};
-struct VaultEntry { String name; String password; };
+struct VaultEntry { String name; String password; bool send_enter = true; };
 VaultEntry g_entries[8];
 int g_entry_count = 0;
 uint32_t g_lockout_until_ms = 0;
@@ -270,8 +270,16 @@ bool vault_unlock(const String& pin) {
     const String line = text.substring(start, nl < 0 ? text.length() : nl);
     const int tab = line.indexOf('\t');
     if (tab > 0) {
+      const String rest = line.substring(tab + 1);
+      const int tab2 = rest.indexOf('\t');
       g_entries[g_entry_count].name = line.substring(0, tab);
-      g_entries[g_entry_count].password = line.substring(tab + 1);
+      if (tab2 >= 0) {
+        g_entries[g_entry_count].password = rest.substring(0, tab2);
+        g_entries[g_entry_count].send_enter = rest.substring(tab2 + 1) != "0";
+      } else {
+        g_entries[g_entry_count].password = rest;
+        g_entries[g_entry_count].send_enter = true;
+      }
       ++g_entry_count;
     }
     if (nl < 0) break;
@@ -309,6 +317,8 @@ bool vault_save_entries() {
     text += g_entries[i].name;
     text += "\t";
     text += g_entries[i].password;
+    text += "\t";
+    text += g_entries[i].send_enter ? "1" : "0";
     text += "\n";
   }
   if (text.length() > 1024) {
@@ -369,6 +379,8 @@ EntryEdit g_entry_edit = EntryEdit::kNone;
 String g_edit_name;
 String g_edit_password;
 bool g_delete_mode = false;
+bool g_enter_toggle_mode = false;
+bool g_edit_send_enter = true;
 
 // Touch calibration: display = [a b; d e] * raw + [c; f]
 float g_cal[6] = {1, 0, 0, 0, 1, 0};
@@ -422,9 +434,10 @@ void build_layout() {
       add_key(g_entries[i].name.c_str(), 0, 83, y, 300, 52);
       y += 58;
     }
-    add_key("+ Add", 0, 83, y, 96, 52);
-    add_key(g_delete_mode ? "Del: ON" : "Del", 0, 185, y, 96, 52);
-    add_key("Lock", 0, 287, y, 96, 52);
+    add_key("+ Add", 0, 83, y, 72, 52);
+    add_key(g_delete_mode ? "Del:ON" : "Del", 0, 159, y, 72, 52);
+    add_key(g_enter_toggle_mode ? "Ent:ON" : "Ent", 0, 235, y, 72, 52);
+    add_key("Lock", 0, 311, y, 72, 52);
     return;
   }
   if (g_mode == Mode::kPassword && g_entry_edit == EntryEdit::kNone) {
@@ -489,6 +502,12 @@ void build_layout() {
   }
   const int key_h = 62;
   int y = g_entry_edit != EntryEdit::kNone ? 140 : 92;
+  if (g_entry_edit == EntryEdit::kPassword) {
+    static char enter_label[24];
+    snprintf(enter_label, sizeof(enter_label), "Send Enter: %s",
+             g_edit_send_enter ? "ON" : "OFF");
+    add_key(enter_label, 0, 133, 92, 200, 40);
+  }
   if (g_layer == Layer::kAlpha) {
     y = add_char_row("qwertyuiop", y, 42, key_h);
     y = add_char_row("asdfghjkl", y, 42, key_h);
@@ -668,7 +687,9 @@ void draw() {
       text = "Password: ";
       for (size_t i = 0; i < g_edit_password.length(); ++i) text += "*";
     } else if (g_vault_unlocked && g_pin_change == PinChange::kNone) {
-      text = g_delete_mode ? "Tap entry to delete" : "Tap entry to send";
+      text = g_delete_mode ? "Tap entry to delete"
+             : g_enter_toggle_mode ? "Tap entry to toggle Enter"
+                                   : "Tap entry to send";
       if (g_delete_mode) M5.Display.setTextColor(TFT_RED, TFT_BLACK);
     } else if (g_pin.isEmpty()) {
       if (g_pin_change == PinChange::kCurrent) {
@@ -718,6 +739,7 @@ void handle_tap(int16_t x, int16_t y) {
       g_pin_change = PinChange::kNone;
       g_entry_edit = EntryEdit::kNone;
       g_delete_mode = false;
+      g_enter_toggle_mode = false;
       g_repeat_char = 0;
       DBG("mode=%d", static_cast<int>(g_mode));
       vibrate();
@@ -735,7 +757,10 @@ void handle_tap(int16_t x, int16_t y) {
       if (g_mode == Mode::kPassword && g_entry_edit != EntryEdit::kNone) {
         String& buf =
             g_entry_edit == EntryEdit::kName ? g_edit_name : g_edit_password;
-        if (strcmp(k.label, "SH") == 0) {
+        if (strncmp(k.label, "Send Enter", 10) == 0) {
+          g_edit_send_enter = !g_edit_send_enter;
+          DBG("send_enter=%d", g_edit_send_enter);
+        } else if (strcmp(k.label, "SH") == 0) {
           g_shift = !g_shift;
         } else if (strcmp(k.label, "123") == 0 ||
                    strcmp(k.label, "abc") == 0) {
@@ -752,6 +777,7 @@ void handle_tap(int16_t x, int16_t y) {
             if (!g_edit_password.isEmpty() && g_entry_count < 8) {
               g_entries[g_entry_count].name = g_edit_name;
               g_entries[g_entry_count].password = g_edit_password;
+              g_entries[g_entry_count].send_enter = g_edit_send_enter;
               ++g_entry_count;
               if (!vault_save_entries()) --g_entry_count;
               DBG("entry added");
@@ -769,20 +795,40 @@ void handle_tap(int16_t x, int16_t y) {
         if (g_vault_unlocked) {
           if (strcmp(k.label, "Lock") == 0) {
             g_delete_mode = false;
+      g_enter_toggle_mode = false;
             vault_lock();
           } else if (strcmp(k.label, "+ Add") == 0) {
             if (g_entry_count < 8) {
               g_delete_mode = false;
+      g_enter_toggle_mode = false;
               g_entry_edit = EntryEdit::kName;
               g_edit_name = "";
               g_edit_password = "";
+              g_edit_send_enter = true;
               DBG("adding entry");
             } else {
               DBG("entry limit reached");
             }
           } else if (strncmp(k.label, "Del", 3) == 0) {
             g_delete_mode = !g_delete_mode;
+            g_enter_toggle_mode = false;
             DBG("delete mode=%d", g_delete_mode);
+          } else if (strncmp(k.label, "Ent", 3) == 0) {
+            g_enter_toggle_mode = !g_enter_toggle_mode;
+            g_delete_mode = false;
+      g_enter_toggle_mode = false;
+            DBG("enter toggle mode=%d", g_enter_toggle_mode);
+          } else if (g_enter_toggle_mode) {
+            for (int e = 0; e < g_entry_count; ++e) {
+              if (g_entries[e].name == k.label) {
+                g_entries[e].send_enter = !g_entries[e].send_enter;
+                DBG("entry '%s' send_enter=%d", k.label,
+                    g_entries[e].send_enter);
+                vault_save_entries();
+                break;
+              }
+            }
+            g_enter_toggle_mode = false;
           } else if (g_delete_mode) {
             for (int e = 0; e < g_entry_count; ++e) {
               if (g_entries[e].name == k.label) {
@@ -796,6 +842,7 @@ void handle_tap(int16_t x, int16_t y) {
               }
             }
             g_delete_mode = false;
+      g_enter_toggle_mode = false;
           } else {
             for (int e = 0; e < g_entry_count; ++e) {
               if (g_entries[e].name == k.label) {
@@ -804,7 +851,7 @@ void handle_tap(int16_t x, int16_t y) {
                   send_char(g_entries[e].password[c]);
                   delay(30);
                 }
-                send_char('\n');
+                if (g_entries[e].send_enter) send_char('\n');
               }
             }
           }
@@ -857,6 +904,7 @@ void handle_tap(int16_t x, int16_t y) {
               g_pin_change = PinChange::kNone;
       g_entry_edit = EntryEdit::kNone;
       g_delete_mode = false;
+      g_enter_toggle_mode = false;
             }
           } else {
             if (vault_change_pin(g_pin)) {
@@ -866,6 +914,7 @@ void handle_tap(int16_t x, int16_t y) {
             g_pin_change = PinChange::kNone;
       g_entry_edit = EntryEdit::kNone;
       g_delete_mode = false;
+      g_enter_toggle_mode = false;
           }
           g_pin = "";
         }
