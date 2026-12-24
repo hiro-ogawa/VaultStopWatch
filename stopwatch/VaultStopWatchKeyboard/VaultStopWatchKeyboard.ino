@@ -141,7 +141,7 @@ void send_char(char c) {
 // Stored in NVS namespace "vsw-vault". Dummy entries only for now:
 // a short PIN alone does not resist offline brute force after flash
 // extraction, so do not store real passwords yet.
-constexpr int kPbkdf2Iterations = 50000;
+constexpr int kPbkdf2Iterations = 10000;  // ~0.6s on device; see notes
 bool g_vault_unlocked = false;
 uint8_t g_master_key[32] = {0};
 struct VaultEntry { String name; String password; };
@@ -175,16 +175,17 @@ bool aes_gcm_decrypt(const uint8_t key[32], const uint8_t* in, size_t in_len,
   return ok;
 }
 
-void derive_kek(const String& pin, const uint8_t salt[16], uint8_t kek[32]) {
+void derive_kek(const String& pin, const uint8_t salt[16], uint8_t kek[32],
+                int iterations = kPbkdf2Iterations) {
   // PBKDF2 blocks the loop, so stop any key-press vibration first;
   // otherwise it would keep running until derivation finishes.
   M5.Power.setVibration(0);
   const uint32_t start = millis();
   mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256,
                                 reinterpret_cast<const uint8_t*>(pin.c_str()),
-                                pin.length(), salt, 16, kPbkdf2Iterations,
+                                pin.length(), salt, 16, iterations,
                                 32, kek);
-  DBG("PBKDF2 %d iterations took %lu ms", kPbkdf2Iterations,
+  DBG("PBKDF2 %d iterations took %lu ms", iterations,
       millis() - start);
 }
 
@@ -222,6 +223,7 @@ bool vault_create(const String& pin) {
   prefs.putBytes("wrapped_mk", wrapped, sizeof(wrapped));
   prefs.putBytes("entries", entries_blob, 12 + dummy_len + 16);
   prefs.putInt("fails", 0);
+  prefs.putInt("iter", kPbkdf2Iterations);
   prefs.end();
   DBG("vault created with dummy entries");
   return true;
@@ -237,8 +239,9 @@ bool vault_unlock(const String& pin) {
       prefs.getBytes("entries", entries_blob, sizeof(entries_blob));
   prefs.getBytes("salt", salt, sizeof(salt));
   prefs.getBytes("wrapped_mk", wrapped, sizeof(wrapped));
+  const int iterations = prefs.getInt("iter", 50000);
   uint8_t kek[32];
-  derive_kek(pin, salt, kek);
+  derive_kek(pin, salt, kek, iterations);
   uint8_t mk[32];
   if (!aes_gcm_decrypt(kek, wrapped, sizeof(wrapped), mk)) {
     const int fails = prefs.getInt("fails", 0) + 1;
@@ -313,6 +316,7 @@ bool vault_change_pin(const String& new_pin) {
   prefs.begin("vsw-vault", false);
   prefs.putBytes("salt", salt, sizeof(salt));
   prefs.putBytes("wrapped_mk", wrapped, sizeof(wrapped));
+  prefs.putInt("iter", kPbkdf2Iterations);
   prefs.end();
   DBG("PIN changed");
   return true;
