@@ -11,6 +11,7 @@
 #include <M5Unified.h>
 #include <NimBLEDevice.h>
 #include <Preferences.h>
+#include <esp_partition.h>
 #include <Wire.h>
 #include <algorithm>
 #include <cmath>
@@ -303,11 +304,22 @@ void vault_lock() {
 
 void vault_erase() {
   vault_lock();
-  Preferences prefs;
-  prefs.begin("vsw-vault", false);
-  prefs.clear();
-  prefs.end();
-  DBG("vault erased");
+  // Preferences::clear() only marks entries erased in the NVS log;
+  // the old ciphertext stays in flash pages until garbage collection.
+  // Erase the whole NVS partition instead. This also removes
+  // settings, touch calibration, and BLE bonds.
+  const esp_partition_t* nvs = esp_partition_find_first(
+      ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, nullptr);
+  if (nvs != nullptr &&
+      esp_partition_erase_range(nvs, 0, nvs->size) == ESP_OK) {
+    DBG("vault erased (NVS partition erased; restart recommended)");
+  } else {
+    Preferences prefs;
+    prefs.begin("vsw-vault", false);
+    prefs.clear();
+    prefs.end();
+    DBG("vault erased (fallback: namespace clear only)");
+  }
 }
 
 bool vault_save_entries() {
@@ -381,6 +393,7 @@ String g_edit_password;
 bool g_delete_mode = false;
 bool g_enter_toggle_mode = false;
 bool g_edit_send_enter = true;
+bool g_erase_vault_armed = false;
 
 // Touch calibration: display = [a b; d e] * raw + [c; f]
 float g_cal[6] = {1, 0, 0, 0, 1, 0};
@@ -497,7 +510,8 @@ void build_layout() {
     add_key("Change PIN", 0, 83, 226, 300, 48);
     add_key("Touch calibration", 0, 83, 280, 300, 48);
     add_key("Erase BLE bond", 0, 83, 334, 300, 48);
-    add_key("Erase vault", 0, 83, 388, 300, 48);
+    add_key(g_erase_vault_armed ? "Erase vault? Tap again" : "Erase vault",
+            0, 83, 388, 300, 48);
     return;
   }
   const int key_h = 62;
@@ -943,8 +957,14 @@ void handle_tap(int16_t x, int16_t y) {
         } else if (strcmp(k.label, "Erase BLE bond") == 0) {
           NimBLEDevice::deleteAllBonds();
           DBG("BLE bonds erased");
-        } else if (strcmp(k.label, "Erase vault") == 0) {
-          vault_erase();
+        } else if (strncmp(k.label, "Erase vault", 11) == 0) {
+          if (g_erase_vault_armed) {
+            g_erase_vault_armed = false;
+            vault_erase();
+          } else {
+            g_erase_vault_armed = true;
+            DBG("erase vault armed; tap again to confirm");
+          }
         }
         draw();
       } else if (strcmp(k.label, "SH") == 0) {
