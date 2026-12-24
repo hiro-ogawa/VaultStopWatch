@@ -7,6 +7,7 @@
 #include <Arduino.h>
 #include <M5Unified.h>
 #include <NimBLEDevice.h>
+#include <Wire.h>
 
 namespace {
 
@@ -101,6 +102,22 @@ void draw_screen() {
 }  // namespace
 
 void setup() {
+  // Workaround for a known StopWatch cold-start issue: the M5IOE1 IO
+  // expander (which controls display power/reset) can respond later than
+  // M5GFX's 500 ms detection window after a power-button reset, leaving
+  // the AMOLED black while everything else works. Wait for it on the
+  // internal I2C bus (SDA=47, SCL=48, addr 0x4F) before M5.begin().
+  Wire.begin(47, 48);
+  const uint32_t deadline = millis() + 2000;
+  while (millis() < deadline) {
+    Wire.beginTransmission(0x4F);
+    if (Wire.endTransmission() == 0) {
+      break;
+    }
+    delay(10);
+  }
+  Wire.end();
+
   auto cfg = M5.config();
   M5.begin(cfg);
   Serial.begin(115200);
