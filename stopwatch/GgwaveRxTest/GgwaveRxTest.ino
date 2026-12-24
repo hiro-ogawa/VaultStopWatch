@@ -15,7 +15,8 @@
 
 namespace {
 
-constexpr int kSampleRate = 48000;
+int g_sample_rate = 48000;
+bool g_use_dss = true;
 constexpr int kSamplesPerFrame = 1024;
 constexpr int kPayloadLength = 16;
 
@@ -41,8 +42,10 @@ void draw_status() {
   M5.Display.setTextSize(2);
   M5.Display.drawString("ggwave RX test", M5.Display.width() / 2, 120);
   M5.Display.setTextSize(1);
-  M5.Display.drawString("Ultrasound, fixed 16 bytes", M5.Display.width() / 2,
-                        155);
+  char cfg_buf[48];
+  snprintf(cfg_buf, sizeof(cfg_buf), "%d Hz DSS:%s A:DSS B:rate",
+           g_sample_rate, g_use_dss ? "on" : "off");
+  M5.Display.drawString(cfg_buf, M5.Display.width() / 2, 155);
   M5.Display.setTextSize(2);
   M5.Display.drawString("Last received:", M5.Display.width() / 2, 210);
   M5.Display.setTextColor(TFT_GREEN, TFT_BLACK);
@@ -63,23 +66,26 @@ void setup() {
   M5.Display.setBrightness(128);
   draw_status();
 
-  // ggwave receiver: ultrasound protocols, fixed-length payload.
+  init_receiver();
+}
+
+void init_receiver() {
   g_ggwave.setLogFile(nullptr);
   auto p = GGWave::getDefaultParameters();
   p.payloadLength = kPayloadLength;
-  p.sampleRateInp = kSampleRate;
-  p.sampleRateOut = kSampleRate;
-  p.sampleRate = kSampleRate;
+  p.sampleRateInp = g_sample_rate;
+  p.sampleRateOut = g_sample_rate;
+  p.sampleRate = g_sample_rate;
   p.samplesPerFrame = kSamplesPerFrame;
   p.sampleFormatInp = GGWAVE_SAMPLE_FORMAT_I16;
   p.sampleFormatOut = GGWAVE_SAMPLE_FORMAT_I16;
-  p.operatingMode = GGWAVE_OPERATING_MODE_RX | GGWAVE_OPERATING_MODE_USE_DSS;
+  p.operatingMode = GGWAVE_OPERATING_MODE_RX |
+                    (g_use_dss ? GGWAVE_OPERATING_MODE_USE_DSS : 0);
 
   GGWave::Protocols::rx().disableAll();
   GGWave::Protocols::rx().toggle(GGWAVE_PROTOCOL_ULTRASOUND_NORMAL, true);
   GGWave::Protocols::rx().toggle(GGWAVE_PROTOCOL_ULTRASOUND_FAST, true);
   GGWave::Protocols::rx().toggle(GGWAVE_PROTOCOL_ULTRASOUND_FASTEST, true);
-  // Audible too, as a sanity check that the mic path works at all.
   GGWave::Protocols::rx().toggle(GGWAVE_PROTOCOL_AUDIBLE_NORMAL, true);
 
   g_ggwave.prepare(p, false);
@@ -87,10 +93,10 @@ void setup() {
                 static_cast<unsigned>(g_ggwave.heapSize()));
   g_ggwave.prepare(p, true);
 
-  // Microphone at 48 kHz (required for the 15-19.5 kHz ultrasound band).
   M5.Speaker.end();
+  M5.Mic.end();
   auto mic_cfg = M5.Mic.config();
-  mic_cfg.sample_rate = kSampleRate;
+  mic_cfg.sample_rate = g_sample_rate;
   mic_cfg.over_sampling = 1;
   mic_cfg.noise_filter_level = 0;
   M5.Mic.config(mic_cfg);
@@ -100,18 +106,27 @@ void setup() {
     draw_status();
     return;
   }
-  // Warm-up: the first capture after codec power-on can be silence.
   int16_t warmup[1024];
-  M5.Mic.record(warmup, 1024, kSampleRate);
+  M5.Mic.record(warmup, 1024, g_sample_rate);
   while (M5.Mic.isRecording()) delay(1);
-
-  Serial.println("listening (ultrasound, fixed 16 bytes)");
+  Serial.printf("listening: %d Hz, DSS %s\n", g_sample_rate,
+                g_use_dss ? "on" : "off");
+  draw_status();
 }
 
 void loop() {
+  M5.update();
+  if (M5.BtnA.wasClicked()) {
+    g_use_dss = !g_use_dss;
+    init_receiver();
+  }
+  if (M5.BtnB.wasClicked()) {
+    g_sample_rate = g_sample_rate == 48000 ? 44100 : 48000;
+    init_receiver();
+  }
   // Queue the next buffer, then decode the previous one.
   int16_t* current = g_buffers[g_record_index];
-  if (!M5.Mic.record(current, kSamplesPerFrame, kSampleRate)) {
+  if (!M5.Mic.record(current, kSamplesPerFrame, g_sample_rate)) {
     delay(1);
     return;
   }
