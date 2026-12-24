@@ -5,12 +5,13 @@
 //   - Fixed-length payload: 16 bytes
 //   - Phone volume max, within a few tens of cm of the StopWatch mic
 //
+// Requires the "ggwave" library (Arduino Library Manager).
 // Received payload is shown on screen and printed to serial.
 
 #include <M5Unified.h>
 #include <Wire.h>
 
-#include "src/ggwave.h"
+#include <ggwave.h>
 
 namespace {
 
