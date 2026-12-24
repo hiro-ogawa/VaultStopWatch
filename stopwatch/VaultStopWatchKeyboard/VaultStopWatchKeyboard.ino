@@ -718,7 +718,9 @@ void handle_tap(int16_t x, int16_t y) {
         } else if (strcmp(k.label, "ENT") == 0) {
           if (millis() < g_lockout_until_ms) {
             DBG("locked out, %lu ms left", g_lockout_until_ms - millis());
-          } else if (g_pin.length() < 4) {
+          } else if (!vault_exists() && g_pin.length() < 4) {
+            // Setting a new PIN requires 4+ digits; unlock attempts
+            // accept any length so the length itself is not leaked.
             DBG("PIN must be at least 4 digits (got %u)", g_pin.length());
           } else if (!vault_exists()) {
             if (vault_create(g_pin)) {
